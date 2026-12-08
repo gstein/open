@@ -1,0 +1,41 @@
+# Copy to config.yaml and edit. config.yaml stays out of version control.
+
+http:
+  host: "127.0.0.1"
+  port: 8765
+
+# Signs the session cookie (flash messages). Any long random string.
+secret_key: "change-me"
+
+# Chat log. Relative paths are next to main.py. Another project can open
+# this file read-only while the server is stopped, or with SQLite's WAL
+# if you later turn that on. Use an absolute path to park it somewhere else.
+sqlite: "chats.db"
+
+openrouter:
+  api_key: "sk-or-..."
+  # Sent as HTTP-Referer and X-Title. OpenRouter uses them for rankings.
+  referer: "http://127.0.0.1:8765"
+  title: "chatter"
+
+# Offered in the send-form dropdown. id is the OpenRouter model slug.
+models:
+  - id: "openai/gpt-4o-mini"
+    label: "GPT-4o mini"
+  - id: "openai/gpt-4o-2024-11-20"
+    label: "GPT-4o"
+
+default_model: "openai/gpt-4o-mini"
+
+# Named system prompts. Creating a conversation copies the chosen text onto
+# that conversation. The copy is the system message on every later turn.
+# Editing the text here affects new conversations only.
+prompts:
+  - name: "default"
+    text: |
+      You are a helpful, concise assistant.
+  - name: "terse"
+    text: |
+      Answer in as few words as the question allows. No preamble.
+
+default_prompt: "default"

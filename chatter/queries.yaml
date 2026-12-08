@@ -1,0 +1,26 @@
+# c_* mutations, q_* selects (STeVe / asfpy.db)
+
+chatter:
+  c_insert_conversation: |
+    INSERT INTO conversations (title, prompt_name, prompt_text, created_at)
+    VALUES (?, ?, ?, ?)
+  c_rename_conversation: UPDATE conversations SET title = ? WHERE id = ?
+  c_delete_conversation: DELETE FROM conversations WHERE id = ?
+  q_conversation: SELECT * FROM conversations WHERE id = ?
+  q_conversations: |
+    SELECT id, title, prompt_name, created_at
+    FROM conversations
+    ORDER BY id DESC
+  c_insert_message: |
+    INSERT INTO messages (conversation_id, role, content, model, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  q_messages: |
+    SELECT * FROM messages
+    WHERE conversation_id = ?
+    ORDER BY id
+  q_last_model: |
+    SELECT model FROM messages
+    WHERE conversation_id = ? AND role = 'assistant' AND model IS NOT NULL
+    ORDER BY id DESC
+    LIMIT 1
+  q_last_id: SELECT last_insert_rowid() AS id
