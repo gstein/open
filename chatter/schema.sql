@@ -2,9 +2,9 @@
    Apply once, on a new file: conn.executescript(schema.sql)
    Every connection: PRAGMA foreign_keys = ON
 
-   prompt_text is a copy of the named prompt taken when the conversation
-   is created. Later edits to config.yaml do not change it. That text is
-   the system message on every turn of this conversation.
+   prompt_text is a copy of the chosen prompt file, taken when the
+   conversation is created. Later edits to that file do not change it.
+   That text is the system message on every turn of this conversation.
 */
 
 PRAGMA foreign_keys = ON;

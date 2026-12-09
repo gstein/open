@@ -11,7 +11,7 @@
         <label class="form-label" for="prompt_name">System prompt</label>
         <select class="form-select" id="prompt_name" name="prompt_name">
 [for prompts]
-          <option value="[prompts.name]"[is prompts.name default_prompt] selected[end]>[prompts.name]</option>
+          <option value="[prompts.id]">[prompts.title]</option>
 [end]
         </select>
       </div>

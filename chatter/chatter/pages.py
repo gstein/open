@@ -13,6 +13,7 @@ from box import Box
 
 from chatter import db as dbmod
 from chatter import openrouter
+from chatter import prompts
 
 _LOGGER = logging.getLogger(__name__)
 THIS_DIR = pathlib.Path(__file__).resolve().parent
@@ -34,18 +35,6 @@ def validate_cfg(cfg):
     _ = cfg.openrouter.api_key
     _ = cfg.openrouter.referer
     _ = cfg.openrouter.title
-
-    names = []
-    for prompt in cfg.prompts:
-        name = str(prompt.name).strip()
-        text = str(prompt.text).strip()
-        if not name or not text:
-            raise SystemExit("each prompt in config.yaml needs a name and text")
-        if name in names:
-            raise SystemExit(f"duplicate prompt name: {name}")
-        names.append(name)
-    if str(cfg.default_prompt).strip() not in names:
-        raise SystemExit(f"config.yaml default_prompt {cfg.default_prompt!r} is not in prompts")
 
     ids = []
     for model in cfg.models:
@@ -83,10 +72,17 @@ def _flashes():
     ]
 
 
-def _prompt(cfg, name: str):
-    want = name.strip()
-    for prompt in cfg.prompts:
-        if str(prompt.name).strip() == want:
+def _prompts_dir():
+    override = getattr(quart.current_app, "prompts_dir", None)
+    if override:
+        return pathlib.Path(override)
+    return prompts.PROMPTS_DIR
+
+
+def _find_prompt(prompt_id: str):
+    want = prompt_id.strip()
+    for prompt in prompts.load_prompts(_prompts_dir()):
+        if prompt.id == want:
             return prompt
     return None
 
@@ -118,11 +114,9 @@ def register(app: quart.Quart):
 
     @app.get("/")
     async def index():
-        cfg = _cfg()
         page = _page(
             title="Chatter",
-            prompts=cfg.prompts,
-            default_prompt=str(cfg.default_prompt).strip(),
+            prompts=prompts.load_prompts(_prompts_dir()),
             conversations=_conversation_rows(),
         )
         return _render("index.ezt", page)
@@ -159,17 +153,16 @@ def register(app: quart.Quart):
     @app.post("/do-create-conversation")
     async def do_create_conversation():
         form = await quart.request.form
-        cfg = _cfg()
         name = (form.get("prompt_name") or "").strip()
-        prompt = _prompt(cfg, name)
+        prompt = _find_prompt(name)
         if prompt is None:
             await quart.flash(f"Unknown system prompt: {name}", "danger")
             return _see_other("/")
         title = (form.get("title") or "").strip() or DEFAULT_TITLE
         dbmod.db().c_insert_conversation.perform(
             title[:200],
-            str(prompt.name).strip(),
-            str(prompt.text).strip(),
+            prompt.title,
+            prompt.text,
             dbmod.now_local(),
         )
         row = dbmod.db().q_last_id.first_row()

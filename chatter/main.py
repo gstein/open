@@ -41,8 +41,10 @@ def create_app():
     """Open SQLite, register pages. CFG is already loaded at import."""
     from chatter import db as dbmod
     from chatter import pages
+    from chatter import prompts
 
     pages.validate_cfg(CFG)
+    _ = prompts.load_prompts()
     dbmod.open_db(CFG.sqlite)
     APP.secret_key = CFG.secret_key
     APP.cfg = CFG

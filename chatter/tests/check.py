@@ -29,6 +29,7 @@ from box import Box
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
+from chatter import prompts
 
 
 def cfg():
@@ -41,12 +42,7 @@ def cfg():
             referer="http://127.0.0.1:8765",
             title="chatter",
         ),
-        default_prompt="default",
         default_model="openai/gpt-4o-mini",
-        prompts=[
-            dict(name="default", text="Be helpful.\n"),
-            dict(name="terse", text="Be brief."),
-        ],
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
             dict(id="openai/gpt-4o", label="GPT-4o"),
@@ -56,22 +52,25 @@ def cfg():
 
 def test_validate():
     pages.validate_cfg(cfg())
-    bad = cfg()
-    bad.default_prompt = "missing"
-    try:
-        pages.validate_cfg(bad)
-    except SystemExit as e:
-        assert "default_prompt" in str(e)
-    else:
-        raise AssertionError("missing default_prompt should fail")
-    dup = cfg()
-    dup.prompts.append(dict(name="default", text="again"))
-    try:
-        pages.validate_cfg(dup)
-    except SystemExit as e:
-        assert "duplicate prompt" in str(e)
-    else:
-        raise AssertionError("duplicate prompt should fail")
+
+
+def test_load_prompts():
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        (directory / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        (directory / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
+        loaded = prompts.load_prompts(directory)
+        assert [(p.id, p.title, p.text) for p in loaded] == [
+            ("helpful", "Helpful", "Be helpful."),
+            ("terse", "Terse", "Be brief."),
+        ]
+        (directory / "again.md").write_text("---\ntitle: Helpful\n---\n\nAgain.\n")
+        try:
+            prompts.load_prompts(directory)
+        except SystemExit as e:
+            assert "duplicate prompt title" in str(e)
+        else:
+            raise AssertionError("duplicate title should fail")
 
 
 def test_messages_are_the_conversation():
@@ -100,13 +99,14 @@ class Capture:
         })
 
 
-def make_app(path: Path, transport):
+def make_app(path: Path, transport, prompts_dir: Path):
     dbmod.open_db(path)
     app = quart.Quart("chatter-test", static_folder=None)
     conf = cfg()
     app.secret_key = conf.secret_key
     app.cfg = conf
     app.http_transport = transport
+    app.prompts_dir = prompts_dir
     pages.register(app)
     return app
 
@@ -115,19 +115,24 @@ async def test_flow():
     capture = Capture()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "chats.db"
-        app = make_app(path, httpx.MockTransport(capture.handler))
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        helpful = prompts_dir / "helpful.md"
+        helpful.write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        (prompts_dir / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
+        app = make_app(path, httpx.MockTransport(capture.handler), prompts_dir)
         async with app.test_client() as client:
             home = await client.get("/")
             assert home.status_code == 200
             html = await home.get_data(as_text=True)
             assert "No conversations yet." in html
             assert "bootstrap@5.3.3" in html
-            assert ">default<" in html
-            assert ">terse<" in html
+            assert 'value="helpful">Helpful' in html
+            assert 'value="terse">Terse' in html
 
             created = await client.post("/do-create-conversation", form={
                 "title": "",
-                "prompt_name": "default",
+                "prompt_name": "helpful",
             })
             assert created.status_code == 303
             assert created.headers["Location"] == "/c/1"
@@ -139,8 +144,8 @@ async def test_flow():
             assert "bi-trash" in empty_html
             assert "list-group" not in empty_html
 
-            # Config text changes after creation. The stored copy must not.
-            app.cfg.prompts[0].text = "REWRITTEN PROMPT THAT MUST NOT BE SENT"
+            # Editing the file after creation must not change the stored copy.
+            helpful.write_text("---\ntitle: Helpful\n---\n\nREWRITTEN PROMPT THAT MUST NOT BE SENT\n")
             sent = await client.post("/do-send", form={
                 "conversation_id": "1",
                 "model": "openai/gpt-4o-mini",
@@ -167,7 +172,7 @@ async def test_flow():
 
             row = dbmod.db().q_conversation.first_row(1)
             assert row.prompt_text == "Be helpful."
-            assert row.prompt_name == "default"
+            assert row.prompt_name == "Helpful"
             assert row.title == "Say <b>hi</b>"
             assert 'value="openai/gpt-4o-mini" selected' in page
 
@@ -212,6 +217,7 @@ async def test_flow():
 
 def main():
     test_validate()
+    test_load_prompts()
     test_messages_are_the_conversation()
     asyncio.run(test_flow())
     print("ok")
