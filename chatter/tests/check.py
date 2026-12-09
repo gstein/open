@@ -133,7 +133,11 @@ async def test_flow():
             assert created.headers["Location"] == "/c/1"
             empty = await client.get("/c/1")
             assert empty.status_code == 200
-            assert "fixed for this conversation" in await empty.get_data(as_text=True)
+            empty_html = await empty.get_data(as_text=True)
+            assert "fixed for this conversation" in empty_html
+            assert "bi-pencil" in empty_html
+            assert "bi-trash" in empty_html
+            assert "list-group" not in empty_html
 
             # Config text changes after creation. The stored copy must not.
             app.cfg.prompts[0].text = "REWRITTEN PROMPT THAT MUST NOT BE SENT"

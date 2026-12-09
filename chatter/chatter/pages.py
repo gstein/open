@@ -99,20 +99,16 @@ def _model(cfg, model_id: str):
     return None
 
 
-def _conversation_rows(current_id: int | None = None):
+def _conversation_rows():
     rows = []
     dbmod.db().q_conversations.perform()
     for row in dbmod.db().q_conversations.fetchall():
-        rows.append(Box(
-            id=row.id,
-            title=row.title,
-            active=ezt.boolean(row.id == current_id),
-        ))
+        rows.append(Box(id=row.id, title=row.title))
     return rows
 
 
 def _page(**kw):
-    data = Box(flashes=_flashes(), conversations=_conversation_rows(kw.get("current_id")))
+    data = Box(flashes=_flashes())
     data.update(kw)
     return data
 
@@ -127,7 +123,7 @@ def register(app: quart.Quart):
             title="Chatter",
             prompts=cfg.prompts,
             default_prompt=str(cfg.default_prompt).strip(),
-            current_id=None,
+            conversations=_conversation_rows(),
         )
         return _render("index.ezt", page)
 
@@ -153,7 +149,6 @@ def register(app: quart.Quart):
         selected = last.model if last else str(cfg.default_model).strip()
         page = _page(
             title=conv.title,
-            current_id=conversation_id,
             conv=conv,
             messages=messages,
             models=cfg.models,
