@@ -33,14 +33,25 @@
   <pre class="system-prompt border rounded p-2 mt-2 mb-0">[conv.prompt_text]</pre>
 </details>
 
+[if-any earlier]
+<details class="mb-3">
+  <summary>Earlier</summary>
+[for earlier]
+  <div class="mb-3[if-any earlier.is_user] text-end[end]">
+    <div class="small text-muted">[earlier.who] · [earlier.created_at][if-any earlier.model] · [earlier.model][end]</div>
+    <div class="d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
+  </div>
+[end]
+</details>
+[end]
 [for messages]
-<div class="mb-3[if-any messages.is_user] text-end[end]" id="m[messages.id]">
+<div class="mb-3[if-any messages.is_user] text-end[end]">
   <div class="small text-muted">[messages.who] · [messages.created_at][if-any messages.model] · [messages.model][end]</div>
   <div class="d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
 </div>
 [end]
 
-<form method="post" action="/do-send" class="mt-3">
+<form method="post" action="/do-send" class="mt-3" id="send-form">
   <input type="hidden" name="conversation_id" value="[conv.id]">
   <div class="mb-2">
     <label class="form-label" for="model">Model</label>
@@ -53,7 +64,46 @@
   <div class="mb-2">
     <label class="form-label" for="text">Message</label>
     <textarea class="form-control" id="text" name="text" rows="4" required></textarea>
+    <div class="form-text">Enter sends. Shift, Ctrl, or Alt with Enter adds a line.</div>
   </div>
-  <button class="btn btn-primary" type="submit">Send</button>
+  <button class="btn btn-primary" type="submit" id="send-button">Send</button>
+  <div id="sending" class="d-none align-items-center gap-2 mt-3" role="status">
+    <span class="spinner-border"></span>
+    <span>Waiting for the model</span>
+  </div>
 </form>
+<script>
+(function () {
+  var form = document.getElementById("send-form");
+  var box = document.getElementById("text");
+  var sending = false;
+  box.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter") return;
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
+      if (event.shiftKey) return;
+      event.preventDefault();
+      var start = box.selectionStart;
+      var end = box.selectionEnd;
+      box.value = box.value.slice(0, start) + "\n" + box.value.slice(end);
+      box.selectionStart = start + 1;
+      box.selectionEnd = start + 1;
+      return;
+    }
+    event.preventDefault();
+    form.requestSubmit();
+  });
+  form.addEventListener("submit", function (event) {
+    if (sending) {
+      event.preventDefault();
+      return;
+    }
+    sending = true;
+    document.getElementById("send-button").disabled = true;
+    box.readOnly = true;
+    var wait = document.getElementById("sending");
+    wait.classList.remove("d-none");
+    wait.classList.add("d-flex");
+  });
+})();
+</script>
 [include "footer.ezt"]

@@ -142,6 +142,8 @@ async def test_flow():
             assert "fixed for this conversation" in empty_html
             assert "bi-pencil" in empty_html
             assert "bi-trash" in empty_html
+            assert 'id="sending"' in empty_html
+            assert "spinner-border" in empty_html
             assert "list-group" not in empty_html
 
             # Editing the file after creation must not change the stored copy.
@@ -152,7 +154,7 @@ async def test_flow():
                 "text": "Say <b>hi</b>",
             })
             assert sent.status_code == 303
-            assert sent.headers["Location"] == "/c/1#m2"
+            assert sent.headers["Location"] == "/c/1?at=1"
             shown = await client.get("/c/1")
             assert shown.status_code == 200
             page = await shown.get_data(as_text=True)
@@ -182,7 +184,11 @@ async def test_flow():
                 "text": "second",
             })
             assert again.status_code == 303
-            assert again.headers["Location"] == "/c/1#m4"
+            assert again.headers["Location"] == "/c/1?at=3"
+            focused = await client.get("/c/1?at=3")
+            focused_html = await focused.get_data(as_text=True)
+            assert "<summary>Earlier</summary>" in focused_html
+            assert "scrollIntoView" not in focused_html
             assert capture.body["messages"] == [
                 {"role": "system", "content": "Be helpful."},
                 {"role": "user", "content": "Say <b>hi</b>"},

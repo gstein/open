@@ -141,10 +141,21 @@ def register(app: quart.Quart):
             ))
         last = dbmod.db().q_last_model.first_row(conversation_id)
         selected = last.model if last else str(cfg.default_model).strip()
+        earlier = []
+        shown = messages
+        focus = quart.request.args.get("at")
+        if focus and focus.isdigit():
+            focus_id = int(focus)
+            for i, message in enumerate(messages):
+                if message.id == focus_id:
+                    earlier = messages[:i]
+                    shown = messages[i:]
+                    break
         page = _page(
             title=conv.title,
             conv=conv,
-            messages=messages,
+            earlier=earlier,
+            messages=shown,
             models=cfg.models,
             selected_model=selected,
         )
@@ -222,21 +233,20 @@ def register(app: quart.Quart):
             result = await openrouter.complete(cfg, model_id, messages, transport=transport)
         except openrouter.MissingKey as e:
             await quart.flash(str(e), "danger")
-            return _see_other(f"{back}#m{user_row.id}")
+            return _see_other(f"{back}?at={user_row.id}")
         except openrouter.OpenRouterError as e:
             await quart.flash(str(e), "danger")
-            return _see_other(f"{back}#m{user_row.id}")
+            return _see_other(f"{back}?at={user_row.id}")
         except httpx.HTTPStatusError as e:
             detail = e.response.text[:300] if e.response is not None else str(e)
             status = e.response.status_code if e.response is not None else "unknown"
             await quart.flash(f"OpenRouter returned HTTP {status}: {detail}", "danger")
-            return _see_other(f"{back}#m{user_row.id}")
+            return _see_other(f"{back}?at={user_row.id}")
         except httpx.HTTPError as e:
             await quart.flash(f"OpenRouter request failed: {e}", "danger")
-            return _see_other(f"{back}#m{user_row.id}")
+            return _see_other(f"{back}?at={user_row.id}")
 
         dbmod.db().c_insert_message.perform(
             conversation_id, "assistant", result.text, model_id, dbmod.now_local(),
         )
-        assistant = dbmod.db().q_last_id.first_row()
-        return _see_other(f"{back}#m{assistant.id}")
+        return _see_other(f"{back}?at={user_row.id}")
