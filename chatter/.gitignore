@@ -2,3 +2,8 @@ config.yaml
 *.db
 __pycache__/
 .venv/
+
+# Operator-supplied prompts. Private and sensitive. Never commit these.
+# prompts/helpful.md is the only tracked sample.
+prompts/*
+!prompts/helpful.md
