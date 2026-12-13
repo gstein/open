@@ -26,6 +26,3 @@ models:
     label: "GPT-4o"
 
 default_model: "openai/gpt-4o-mini"
-
-# Which prompt starts selected. Unsettled; the app does not read this.
-default_prompt:
