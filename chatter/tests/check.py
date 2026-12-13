@@ -42,7 +42,6 @@ def cfg():
             referer="http://127.0.0.1:8765",
             title="chatter",
         ),
-        default_model="openai/gpt-4o-mini",
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
             dict(id="openai/gpt-4o", label="GPT-4o"),

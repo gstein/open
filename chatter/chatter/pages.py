@@ -45,8 +45,6 @@ def validate_cfg(cfg):
         if mid in ids:
             raise SystemExit(f"duplicate model id: {mid}")
         ids.append(mid)
-    if str(cfg.default_model).strip() not in ids:
-        raise SystemExit(f"config.yaml default_model {cfg.default_model!r} is not in models")
 
 
 def _see_other(path: str):
@@ -140,7 +138,7 @@ def register(app: quart.Quart):
                 is_user=ezt.boolean(is_user),
             ))
         last = dbmod.db().q_last_model.first_row(conversation_id)
-        selected = last.model if last else str(cfg.default_model).strip()
+        selected = last.model if last else str(cfg.models[0].id).strip()
         earlier = []
         shown = messages
         focus = quart.request.args.get("at")

@@ -24,5 +24,3 @@ models:
     label: "GPT-4o mini"
   - id: "openai/gpt-4o-2024-11-20"
     label: "GPT-4o"
-
-default_model: "openai/gpt-4o-mini"
