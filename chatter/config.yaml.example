@@ -24,3 +24,6 @@ models:
     label: "GPT-4o mini"
   - id: "openai/gpt-4o-2024-11-20"
     label: "GPT-4o"
+
+# OpenRouter model id for character-sheet extraction. Not shown in the chat dropdown.
+extraction_model: "openai/gpt-4o-mini"

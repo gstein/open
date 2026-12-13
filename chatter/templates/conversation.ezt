@@ -32,6 +32,35 @@
   <summary>Prompt text, fixed for this conversation</summary>
   <pre class="system-prompt border rounded p-2 mt-2 mb-0">[conv.prompt_text]</pre>
 </details>
+[if-any notice]
+<div class="alert alert-danger" role="alert">[notice]</div>
+[end]
+<form method="post" action="/do-extract" id="extract-form" class="row g-2 align-items-center mb-3">
+  <input type="hidden" name="conversation_id" value="[conv.id]">
+  <div class="col-auto">
+    <label class="form-label mb-0" for="character">Character</label>
+  </div>
+  <div class="col-auto">
+    <input class="form-control" id="character" name="character" required>
+  </div>
+  <div class="col-auto">
+    <button class="btn btn-outline-secondary" type="submit" id="extract-button">Extract</button>
+  </div>
+  <div class="col-auto">
+    <span id="extracting" class="d-none align-items-center gap-2">
+      <span class="spinner-border spinner-border-sm"></span>
+      Waiting
+    </span>
+  </div>
+</form>
+[if-any extraction]
+<div class="copy-block border rounded p-3 mb-3">
+  <div class="small text-muted mb-2">Draft for [extraction.name]
+    <button class="copy-btn btn btn-link link-secondary p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+  </div>
+  <div class="copy-source message mb-0">[extraction.text]</div>
+</div>
+[end]
 
 [if-any earlier]
 <details class="mb-3">
@@ -78,6 +107,21 @@
 </form>
 <script>
 (function () {
+  var form = document.getElementById("extract-form");
+  if (form) {
+    var sending = false;
+    form.addEventListener("submit", function (event) {
+      if (sending) {
+        event.preventDefault();
+        return;
+      }
+      sending = true;
+      document.getElementById("extract-button").disabled = true;
+      var wait = document.getElementById("extracting");
+      wait.classList.remove("d-none");
+      wait.classList.add("d-inline-flex");
+    });
+  }
   document.querySelectorAll(".copy-btn").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var block = btn.closest(".copy-block");

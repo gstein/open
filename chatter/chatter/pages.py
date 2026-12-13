@@ -45,6 +45,8 @@ def validate_cfg(cfg):
         if mid in ids:
             raise SystemExit(f"duplicate model id: {mid}")
         ids.append(mid)
+    if not str(cfg.extraction_model).strip():
+        raise SystemExit("config.yaml extraction_model is required")
 
 
 def _see_other(path: str):
@@ -107,6 +109,67 @@ def _page(**kw):
     return data
 
 
+def _extraction_material(name: str, prompt_text: str, rows) -> str:
+    """The user message for one extraction. The system message is the file on disk."""
+    parts = [
+        f"Character: {name}",
+        "",
+        "Stored system prompt:",
+        prompt_text,
+        "",
+        "Conversation:",
+    ]
+    for row in rows:
+        who = "User" if row.role == "user" else "Assistant"
+        parts.append(f"{who}:\n{row.content}")
+    return "\n\n".join(parts)
+
+
+def _message_views(rows):
+    views = []
+    for row in rows:
+        is_user = row.role == "user"
+        views.append(Box(
+            id=row.id,
+            content=row.content,
+            created_at=row.created_at,
+            model=row.model,
+            who="You" if is_user else "Assistant",
+            is_user=ezt.boolean(is_user),
+        ))
+    return views
+
+
+def _render_conversation(conv, *, extraction=None, notice=None):
+    cfg = _cfg()
+    dbmod.db().q_messages.perform(conv.id)
+    raw = list(dbmod.db().q_messages.fetchall())
+    messages = _message_views(raw)
+    last = dbmod.db().q_last_model.first_row(conv.id)
+    selected = last.model if last else str(cfg.models[0].id).strip()
+    earlier = []
+    shown = messages
+    focus = quart.request.args.get("at")
+    if focus and focus.isdigit():
+        focus_id = int(focus)
+        for i, message in enumerate(messages):
+            if message.id == focus_id:
+                earlier = messages[:i]
+                shown = messages[i:]
+                break
+    page = _page(
+        title=conv.title,
+        conv=conv,
+        earlier=earlier,
+        messages=shown,
+        models=cfg.models,
+        selected_model=selected,
+        extraction=extraction,
+        notice=notice,
+    )
+    return _render("conversation.ezt", page)
+
+
 def register(app: quart.Quart):
     """Attach routes to APP. Called after CFG and the database are ready."""
 
@@ -124,40 +187,7 @@ def register(app: quart.Quart):
         conv = dbmod.db().q_conversation.first_row(conversation_id)
         if conv is None:
             return "No such conversation", 404
-        cfg = _cfg()
-        dbmod.db().q_messages.perform(conversation_id)
-        messages = []
-        for row in dbmod.db().q_messages.fetchall():
-            is_user = row.role == "user"
-            messages.append(Box(
-                id=row.id,
-                content=row.content,
-                created_at=row.created_at,
-                model=row.model,
-                who="You" if is_user else "Assistant",
-                is_user=ezt.boolean(is_user),
-            ))
-        last = dbmod.db().q_last_model.first_row(conversation_id)
-        selected = last.model if last else str(cfg.models[0].id).strip()
-        earlier = []
-        shown = messages
-        focus = quart.request.args.get("at")
-        if focus and focus.isdigit():
-            focus_id = int(focus)
-            for i, message in enumerate(messages):
-                if message.id == focus_id:
-                    earlier = messages[:i]
-                    shown = messages[i:]
-                    break
-        page = _page(
-            title=conv.title,
-            conv=conv,
-            earlier=earlier,
-            messages=shown,
-            models=cfg.models,
-            selected_model=selected,
-        )
-        return _render("conversation.ezt", page)
+        return _render_conversation(conv)
 
     @app.post("/do-create-conversation")
     async def do_create_conversation():
@@ -248,3 +278,43 @@ def register(app: quart.Quart):
             conversation_id, "assistant", result.text, model_id, dbmod.now_local(),
         )
         return _see_other(f"{back}?at={user_row.id}")
+
+    @app.post("/do-extract")
+    async def do_extract():
+        form = await quart.request.form
+        conversation_id = int(form.get("conversation_id") or 0)
+        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        name = (form.get("character") or "").strip()
+        if not name:
+            return _render_conversation(conv, notice="Name a character first.")
+        try:
+            system = prompts.load_named(_prompts_dir(), "_extract.md")
+        except prompts.OperatorPromptError as e:
+            return _render_conversation(conv, notice=str(e))
+        dbmod.db().q_messages.perform(conversation_id)
+        rows = list(dbmod.db().q_messages.fetchall())
+        material = _extraction_material(name, conv.prompt_text, rows)
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": material},
+        ]
+        cfg = _cfg()
+        transport = getattr(quart.current_app, "http_transport", None)
+        _LOGGER.info(f"Extract conversation={conversation_id} character={name}")
+        try:
+            result = await openrouter.complete(
+                cfg, str(cfg.extraction_model).strip(), messages, transport=transport,
+            )
+        except openrouter.MissingKey as e:
+            return _render_conversation(conv, notice=str(e))
+        except openrouter.OpenRouterError as e:
+            return _render_conversation(conv, notice=str(e))
+        except httpx.HTTPStatusError as e:
+            detail = e.response.text[:300] if e.response is not None else str(e)
+            status = e.response.status_code if e.response is not None else "unknown"
+            return _render_conversation(conv, notice=f"OpenRouter returned HTTP {status}: {detail}")
+        except httpx.HTTPError as e:
+            return _render_conversation(conv, notice=f"OpenRouter request failed: {e}")
+        return _render_conversation(conv, extraction=Box(name=name, text=result.text))

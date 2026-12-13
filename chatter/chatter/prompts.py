@@ -26,7 +26,7 @@ def load_prompts(directory: pathlib.Path | None = None) -> list[Box]:
     directory = pathlib.Path(directory) if directory else PROMPTS_DIR
     if not directory.is_dir():
         raise SystemExit(f"Missing prompts directory: {directory}")
-    files = sorted(directory.glob("*.md"))
+    files = sorted(path for path in directory.glob("*.md") if not path.name.startswith("_"))
     if not files:
         raise SystemExit(f"No prompts in {directory}")
     prompts = []
@@ -39,6 +39,26 @@ def load_prompts(directory: pathlib.Path | None = None) -> list[Box]:
         prompts.append(Box(id=path.stem, title=title, text=text))
     _LOGGER.info(f"Loaded {len(prompts)} prompts from {directory}")
     return prompts
+
+
+class OperatorPromptError(Exception):
+    """An operator-supplied prompt file is missing or malformed."""
+
+
+def load_named(directory: pathlib.Path, filename: str) -> str:
+    """Read one operator-supplied prompt from disk. The filename is fixed.
+
+    Called on each extraction. Reading the file is cheap next to the model call.
+    A name starting with _ is never offered in the new-conversation dropdown.
+    """
+    path = pathlib.Path(directory) / filename
+    if not path.is_file():
+        raise OperatorPromptError(f"{filename} is missing from {directory}")
+    try:
+        _title, text = _read(path)
+    except SystemExit as e:
+        raise OperatorPromptError(str(e)) from e
+    return text
 
 
 def _read(path: pathlib.Path) -> tuple[str, str]:

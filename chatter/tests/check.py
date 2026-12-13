@@ -42,6 +42,7 @@ def cfg():
             referer="http://127.0.0.1:8765",
             title="chatter",
         ),
+        extraction_model="openai/gpt-4o-mini",
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
             dict(id="openai/gpt-4o", label="GPT-4o"),
@@ -63,6 +64,9 @@ def test_load_prompts():
             ("helpful", "Helpful", "Be helpful."),
             ("terse", "Terse", "Be brief."),
         ]
+        (directory / "_extract.md").write_text("---\ntitle: Extract\n---\n\nExtract only the named person.\n")
+        loaded = prompts.load_prompts(directory)
+        assert [p.id for p in loaded] == ["helpful", "terse"]
         (directory / "again.md").write_text("---\ntitle: Helpful\n---\n\nAgain.\n")
         try:
             prompts.load_prompts(directory)
@@ -92,9 +96,12 @@ class Capture:
         self.headers = request.headers
         self.body = json.loads(request.content)
         assert str(request.url) == openrouter.CHAT_URL
+        reply = "hello back"
+        if self.body["messages"][0]["content"].startswith("Extract only"):
+            reply = "DRAFT SHEET"
         return httpx.Response(200, json={
             "model": self.body["model"],
-            "choices": [{"message": {"role": "assistant", "content": "hello back"}}],
+            "choices": [{"message": {"role": "assistant", "content": reply}}],
         })
 
 
@@ -119,6 +126,7 @@ async def test_flow():
         helpful = prompts_dir / "helpful.md"
         helpful.write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
         (prompts_dir / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
+        (prompts_dir / "_extract.md").write_text("---\ntitle: Extract\n---\n\nExtract only the named person.\n")
         app = make_app(path, httpx.MockTransport(capture.handler), prompts_dir)
         async with app.test_client() as client:
             home = await client.get("/")
@@ -128,6 +136,7 @@ async def test_flow():
             assert "bootstrap@5.3.3" in html
             assert 'value="helpful">Helpful' in html
             assert 'value="terse">Terse' in html
+            assert 'value="_extract"' not in html
 
             created = await client.post("/do-create-conversation", form={
                 "title": "",
@@ -177,6 +186,22 @@ async def test_flow():
             assert row.prompt_text == "Be helpful."
             assert row.prompt_name == "Helpful"
             assert row.title == "Say <b>hi</b>"
+
+            extracted = await client.post("/do-extract", form={
+                "conversation_id": "1",
+                "character": "Alice",
+            })
+            assert extracted.status_code == 200
+            draft = await extracted.get_data(as_text=True)
+            assert "DRAFT SHEET" in draft
+            assert "Draft for Alice" in draft
+            assert capture.body["model"] == "openai/gpt-4o-mini"
+            assert capture.body["messages"][0]["content"] == "Extract only the named person."
+            user_msg = capture.body["messages"][1]["content"]
+            assert user_msg.startswith("Character: Alice")
+            assert "Be helpful." in user_msg
+            assert "Say <b>hi</b>" in user_msg
+            assert len(capture.body["messages"]) == 2
             assert 'value="openai/gpt-4o-mini" selected' in page
 
             again = await client.post("/do-send", form={
