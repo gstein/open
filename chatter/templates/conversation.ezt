@@ -37,17 +37,21 @@
 <details class="mb-3">
   <summary>Earlier</summary>
 [for earlier]
-  <div class="mb-3[if-any earlier.is_user] text-end[end]">
-    <div class="small text-muted">[earlier.who] · [earlier.created_at][if-any earlier.model] · [earlier.model][end]</div>
-    <div class="d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
+  <div class="copy-block mb-3[if-any earlier.is_user] text-end[end]">
+    <div class="small text-muted">[earlier.who] · [earlier.created_at][if-any earlier.model] · [earlier.model][end]
+      <button class="copy-btn btn btn-link link-secondary p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+    </div>
+    <div class="copy-source d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
   </div>
 [end]
 </details>
 [end]
 [for messages]
-<div class="mb-3[if-any messages.is_user] text-end[end]">
-  <div class="small text-muted">[messages.who] · [messages.created_at][if-any messages.model] · [messages.model][end]</div>
-  <div class="d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
+<div class="copy-block mb-3[if-any messages.is_user] text-end[end]">
+  <div class="small text-muted">[messages.who] · [messages.created_at][if-any messages.model] · [messages.model][end]
+    <button class="copy-btn btn btn-link link-secondary p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+  </div>
+  <div class="copy-source d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
 </div>
 [end]
 
@@ -72,6 +76,17 @@
     <span>Waiting for the model</span>
   </div>
 </form>
+<script>
+(function () {
+  document.querySelectorAll(".copy-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var block = btn.closest(".copy-block");
+      var source = block.querySelector(".copy-source");
+      navigator.clipboard.writeText(source.innerText);
+    });
+  });
+})();
+</script>
 <script>
 (function () {
   var form = document.getElementById("send-form");

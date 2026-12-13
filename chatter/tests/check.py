@@ -160,6 +160,8 @@ async def test_flow():
             page = await shown.get_data(as_text=True)
             assert "&lt;b&gt;hi&lt;/b&gt;" in page
             assert "hello back" in page
+            assert "bi-clipboard" in page
+            assert "copy-btn" in page
             assert "REWRITTEN" not in page
             assert "Be helpful." in page
 
