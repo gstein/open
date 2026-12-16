@@ -149,7 +149,7 @@ async def test_flow():
             empty_html = await empty.get_data(as_text=True)
             assert "fixed for this conversation" in empty_html
             assert "bi-pencil" in empty_html
-            assert "bi-trash" in empty_html
+            assert "Delete conversation" in empty_html
             assert 'id="sending"' in empty_html
             assert "spinner-border" in empty_html
             assert "list-group" not in empty_html
@@ -213,8 +213,7 @@ async def test_flow():
             assert again.headers["Location"] == "/c/1?at=3"
             focused = await client.get("/c/1?at=3")
             focused_html = await focused.get_data(as_text=True)
-            assert "<summary>Earlier</summary>" in focused_html
-            assert "scrollIntoView" not in focused_html
+            assert "Earlier messages" in focused_html
             assert capture.body["messages"] == [
                 {"role": "system", "content": "Be helpful."},
                 {"role": "user", "content": "Say <b>hi</b>"},
@@ -246,10 +245,10 @@ async def test_flow():
             child = await client.get("/c/2")
             child_html = await child.get_data(as_text=True)
             assert "Be brief." in child_html
-            assert "System prompt: Terse" in child_html
+            assert "Terse" in child_html
             assert "Say &lt;b&gt;hi&lt;/b&gt;" in child_html
             assert "hello back" in child_html
-            assert "Fork of" in child_html
+            assert "fork of" in child_html
             child_row = dbmod.db().q_conversation.first_row(2)
             assert child_row.parent_id == 1
             assert child_row.fork_message_id == 4

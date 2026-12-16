@@ -1,188 +1,342 @@
 [include "header.ezt"]
-<div class="d-flex align-items-baseline gap-2">
-  <h1 class="h3 mb-0">[conv.title]</h1>
-  <button class="btn btn-link link-secondary p-0" type="button"
-          data-bs-toggle="collapse" data-bs-target="#rename-conversation"
-          aria-expanded="false" aria-controls="rename-conversation"
-          aria-label="Rename" title="Rename">
-    <i class="bi bi-pencil"></i>
-  </button>
-  <form method="post" action="/do-delete-conversation" class="d-inline"
-        onsubmit="return confirm('Delete this conversation?')">
-    <input type="hidden" name="conversation_id" value="[conv.id]">
-    <button class="btn btn-link link-danger p-0" type="submit" aria-label="Delete" title="Delete">
-      <i class="bi bi-trash"></i>
+<style>
+  .conversation { max-width: 56rem; height: calc(100dvh - 6.5rem); min-height: 16rem; }
+  .conversation > .flex-grow-1 { min-height: 0; overflow-y: auto; }
+  .conv-header { z-index: 1020; }
+  .conv-composer { z-index: 1010; }
+  #tools { max-height: 40vh; overflow-y: auto; }
+  .bubble { max-width: min(70ch, 90%); overflow-wrap: anywhere; }
+  .divider { display: flex; align-items: center; gap: .75rem; }
+  .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--bs-border-color); }
+  summary.divider { cursor: pointer; list-style: none; }
+  summary.divider::-webkit-details-marker { display: none; }
+  .conversation .system-prompt, .conversation .message { white-space: pre-wrap; }
+  details .bi-chevron-right { display: inline-block; transition: transform .15s; }
+  details.earlier > summary .bi-chevron-right { margin-right: .25rem; }
+  details.earlier[[]open] > summary .bi-chevron-right { transform: rotate(90deg); }
+  #text { field-sizing: content; min-height: 4.5rem; max-height: 40vh; }
+</style>
+
+<div class="conversation mx-auto d-flex flex-column">
+
+<div class="conv-header sticky-top bg-body border-bottom py-2 mb-3">
+  <div class="d-flex align-items-center gap-2">
+    <h1 class="h4 mb-0 text-truncate">[conv.title]</h1>
+    <button class="btn btn-link link-secondary p-0" type="button"
+            data-bs-toggle="collapse" data-bs-target="#tool-rename"
+            aria-controls="tool-rename" aria-label="Rename" title="Rename">
+      <i class="bi bi-pencil"></i>
     </button>
-  </form>
-</div>
-<div class="collapse mt-2" id="rename-conversation">
-  <form method="post" action="/do-rename-conversation" class="row g-2 align-items-center">
-    <input type="hidden" name="conversation_id" value="[conv.id]">
-    <div class="col-auto">
-      <label class="visually-hidden" for="rename">Title</label>
-      <input class="form-control" id="rename" name="title" value="[conv.title]">
+    <div class="dropdown ms-auto">
+      <button class="btn btn-outline-secondary btn-sm" type="button"
+              data-bs-toggle="dropdown" aria-expanded="false" aria-label="Conversation menu">
+        <i class="bi bi-three-dots"></i>
+      </button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-prompt">View prompt</button></li>
+        <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-extract">Extract a character</button></li>
+        <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork">Fork with another prompt</button></li>
+        <li><hr class="dropdown-divider"></li>
+        <li>
+          <form method="post" action="/do-delete-conversation"
+                onsubmit="return confirm('Delete this conversation?')">
+            <input type="hidden" name="conversation_id" value="[conv.id]">
+            <button class="dropdown-item text-danger" type="submit">Delete conversation</button>
+          </form>
+        </li>
+      </ul>
     </div>
-    <div class="col-auto">
-      <button class="btn btn-primary btn-sm" type="submit">Save</button>
+  </div>
+  <div class="small text-muted">
+    [conv.prompt_name][if-any conv.parent_id] · fork of <a href="/c/[conv.parent_id]">#[conv.parent_id]</a>[end]
+  </div>
+
+  <div id="tools">
+
+    <div class="collapse" id="tool-rename" data-bs-parent="#tools">
+      <form method="post" action="/do-rename-conversation" class="d-flex gap-2 pt-2">
+        <input type="hidden" name="conversation_id" value="[conv.id]">
+        <label class="visually-hidden" for="rename">Title</label>
+        <input class="form-control form-control-sm tool-focus" id="rename" name="title" value="[conv.title]">
+        <button class="btn btn-primary btn-sm" type="submit">Save</button>
+      </form>
     </div>
-  </form>
-</div>
-<p class="text-muted mt-3 mb-2">System prompt: [conv.prompt_name]</p>
-<details class="mb-3">
-  <summary>Prompt text, fixed for this conversation</summary>
-  <pre class="system-prompt border rounded p-2 mt-2 mb-0">[conv.prompt_text]</pre>
-</details>
-[if-any conv.parent_id]
-<p class="text-muted">Fork of <a href="/c/[conv.parent_id]">conversation [conv.parent_id]</a>. Messages written there, up to the cut, are the earlier scene.</p>
-[end]
-<details class="mb-3">
-  <summary>Fork with a new prompt</summary>
-  <p class="small text-muted mt-2">The next turn uses the new sheet plus this log. A sheet that contradicts the log fights it.</p>
-  <form method="post" action="/do-fork-prompt" class="row g-2 align-items-center">
-    <input type="hidden" name="conversation_id" value="[conv.id]">
-    <div class="col-auto">
-      <label class="visually-hidden" for="fork-prompt">System prompt</label>
-      <select class="form-select" id="fork-prompt" name="prompt_name">
-[for prompts]
-        <option value="[prompts.id]">[prompts.title]</option>
-[end]
-      </select>
+
+    <div class="collapse" id="tool-prompt" data-bs-parent="#tools">
+      <div class="copy-block pt-2">
+        <div class="d-flex align-items-center small text-muted mb-1">
+          Prompt text, fixed for this conversation
+          <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-2" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+          <button class="btn-close ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#tool-prompt" aria-label="Close"></button>
+        </div>
+        <pre class="copy-source system-prompt border rounded p-2 mb-0">[conv.prompt_text]</pre>
+      </div>
     </div>
-    <div class="col-auto">
-      <button class="btn btn-outline-secondary btn-sm" type="submit">Fork</button>
-    </div>
-  </form>
-</details>
-[if-any notice]
-<div class="alert alert-danger" role="alert">[notice]</div>
-[end]
-<form method="post" action="/do-extract" id="extract-form" class="row g-2 align-items-center mb-3">
-  <input type="hidden" name="conversation_id" value="[conv.id]">
-  <div class="col-auto">
-    <label class="form-label mb-0" for="character">Character</label>
-  </div>
-  <div class="col-auto">
-    <input class="form-control" id="character" name="character" required>
-  </div>
-  <div class="col-auto">
-    <button class="btn btn-outline-secondary" type="submit" id="extract-button">Extract</button>
-  </div>
-  <div class="col-auto">
-    <span id="extracting" class="d-none align-items-center gap-2">
-      <span class="spinner-border spinner-border-sm"></span>
-      Waiting
-    </span>
-  </div>
-</form>
+
+    <div class="collapse[if-any extraction] show[end]" id="tool-extract" data-bs-parent="#tools">
+      <div class="pt-2">
+        <div class="d-flex align-items-center small text-muted mb-1">
+          Draft a character sheet from this conversation, to fold into a prompt
+          <button class="btn-close ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#tool-extract" aria-label="Close"></button>
+        </div>
+        <form method="post" action="/do-extract" id="extract-form" class="d-flex align-items-center gap-2">
+          <input type="hidden" name="conversation_id" value="[conv.id]">
+          <label class="visually-hidden" for="character">Character</label>
+          <input class="form-control form-control-sm w-auto tool-focus" id="character" name="character" placeholder="Character name" required>
+          <button class="btn btn-outline-secondary btn-sm" type="submit" id="extract-button">Extract</button>
+          <span id="extracting" class="d-none align-items-center gap-2 small" role="status">
+            <span class="spinner-border spinner-border-sm"></span>
+            Extracting
+          </span>
+        </form>
 [if-any extraction]
-<div class="copy-block border rounded p-3 mb-3">
-  <div class="small text-muted mb-2">Draft for [extraction.name]
-    <button class="copy-btn btn btn-link link-secondary p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
-  </div>
-  <div class="copy-source message mb-0">[extraction.text]</div>
-</div>
+        <div class="copy-block border rounded p-2 mt-2">
+          <div class="small text-muted mb-1">Draft for [extraction.name]
+            <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+          </div>
+          <div class="copy-source message mb-0">[extraction.text]</div>
+        </div>
 [end]
-
-[if-any earlier]
-<details class="mb-3">
-  <summary>Earlier</summary>
-[for earlier]
-  <div class="copy-block mb-3[if-any earlier.is_user] text-end[end]">
-    <div class="small text-muted">[earlier.who] · [earlier.created_at][if-any earlier.model] · [earlier.model][end]
-      <button class="copy-btn btn btn-link link-secondary p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+      </div>
     </div>
-    <div class="copy-source d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
-  </div>
+
+    <div class="collapse" id="tool-fork" data-bs-parent="#tools">
+      <div class="pt-2">
+        <div class="d-flex align-items-center small text-muted mb-1">
+          The next turn uses the new prompt plus this log. A prompt that contradicts the log fights it.
+          <button class="btn-close ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Close"></button>
+        </div>
+        <form method="post" action="/do-fork-prompt" class="d-flex gap-2">
+          <input type="hidden" name="conversation_id" value="[conv.id]">
+          <label class="visually-hidden" for="fork-prompt">System prompt</label>
+          <select class="form-select form-select-sm w-auto tool-focus" id="fork-prompt" name="prompt_name">
+[for prompts]
+            <option value="[prompts.id]">[prompts.title]</option>
 [end]
+          </select>
+          <button class="btn btn-outline-secondary btn-sm" type="submit">Fork</button>
+        </form>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="flex-grow-1">
+[if-any earlier]
+<details class="earlier mb-3">
+  <summary class="divider small text-muted mb-3"><span><i class="bi bi-chevron-right"></i>Earlier messages</span></summary>
+  <div class="log">
+[for earlier]
+    <div class="copy-block entry mb-3[if-any earlier.is_user] from-user text-end[end]">
+      <div class="small text-muted">
+        <span class="visually-hidden">[earlier.who]</span>
+        <time>[earlier.created_at]</time>[if-any earlier.model]<span class="model"> · [earlier.model]</span>[end]
+        <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+      </div>
+      <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
+    </div>
+[end]
+  </div>
 </details>
 [end]
+<div class="log" id="log">
 [for messages]
-<div class="copy-block mb-3[if-any messages.is_user] text-end[end]">
-  <div class="small text-muted">[messages.who] · [messages.created_at][if-any messages.model] · [messages.model][end]
-    <button class="copy-btn btn btn-link link-secondary p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+  <div class="copy-block entry mb-3[if-any messages.is_user] from-user text-end[end]">
+    <div class="small text-muted">
+      <span class="visually-hidden">[messages.who]</span>
+      <time>[messages.created_at]</time>[if-any messages.model]<span class="model"> · [messages.model]</span>[end]
+      <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+    </div>
+    <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
   </div>
-  <div class="copy-source d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
-</div>
 [end]
+</div>
+<div id="sending" class="d-none align-items-center gap-2 mb-3 text-muted" role="status">
+  <span class="spinner-border spinner-border-sm"></span>
+  <span>Waiting for the model</span>
+</div>
+</div>
 
-<form method="post" action="/do-send" class="mt-3" id="send-form">
+<form method="post" action="/do-send" id="send-form" class="conv-composer sticky-bottom bg-body border-top py-2"
+      data-conversation="[conv.id]">
+[if-any notice]
+  <div class="alert alert-danger py-2 mb-2" role="alert">[notice]</div>
+[end]
   <input type="hidden" name="conversation_id" value="[conv.id]">
-  <div class="mb-2">
-    <label class="form-label" for="model">Model</label>
-    <select class="form-select" id="model" name="model">
+  <label class="visually-hidden" for="text">Message</label>
+  <textarea class="form-control" id="text" name="text" rows="3" placeholder="Message" required></textarea>
+  <div class="d-flex align-items-center gap-2 mt-2">
+    <span class="form-text mt-0 me-auto">Enter sends. Shift, Ctrl, or Alt with Enter adds a line.</span>
+    <label class="visually-hidden" for="model">Model</label>
+    <select class="form-select form-select-sm w-auto" id="model" name="model">
 [for models]
       <option value="[models.id]"[is models.id selected_model] selected[end]>[models.label]</option>
 [end]
     </select>
-  </div>
-  <div class="mb-2">
-    <label class="form-label" for="text">Message</label>
-    <textarea class="form-control" id="text" name="text" rows="4" required></textarea>
-    <div class="form-text">Enter sends. Shift, Ctrl, or Alt with Enter adds a line.</div>
-  </div>
-  <button class="btn btn-primary" type="submit" id="send-button">Send</button>
-  <div id="sending" class="d-none align-items-center gap-2 mt-3" role="status">
-    <span class="spinner-border"></span>
-    <span>Waiting for the model</span>
+    <button class="btn btn-primary btn-sm" type="submit" id="send-button">Send</button>
   </div>
 </form>
+
+</div>
+
 <script>
+// EZT parses square brackets, so this script avoids them: no indexing, no array literals.
 (function () {
-  var form = document.getElementById("extract-form");
-  if (form) {
-    var sending = false;
-    form.addEventListener("submit", function (event) {
-      if (sending) {
-        event.preventDefault();
-        return;
-      }
-      sending = true;
-      document.getElementById("extract-button").disabled = true;
-      var wait = document.getElementById("extracting");
-      wait.classList.remove("d-none");
-      wait.classList.add("d-inline-flex");
-    });
+  function show(el, display) {
+    el.classList.remove("d-none");
+    el.classList.add(display);
   }
+
+  // Copy buttons: the icon becomes a checkmark (or an X) for two seconds.
   document.querySelectorAll(".copy-btn").forEach(function (btn) {
+    var icon = btn.querySelector("i");
+    var timer;
+    function flash(iconClass, label) {
+      clearTimeout(timer);
+      icon.className = "bi " + iconClass;
+      btn.setAttribute("aria-label", label);
+      timer = setTimeout(function () {
+        icon.className = "bi bi-clipboard";
+        btn.setAttribute("aria-label", "Copy");
+      }, 2000);
+    }
     btn.addEventListener("click", function () {
-      var block = btn.closest(".copy-block");
-      var source = block.querySelector(".copy-source");
-      navigator.clipboard.writeText(source.innerText);
+      var source = btn.closest(".copy-block").querySelector(".copy-source");
+      var copied = navigator.clipboard
+        ? navigator.clipboard.writeText(source.innerText)
+        : Promise.reject();
+      copied.then(
+        function () { flash("bi-check-lg text-success", "Copied"); },
+        function () { flash("bi-x-lg text-danger", "Copy failed"); }
+      );
     });
   });
-})();
-</script>
-<script>
-(function () {
-  var form = document.getElementById("send-form");
-  var box = document.getElementById("text");
-  var sending = false;
-  box.addEventListener("keydown", function (event) {
-    if (event.key !== "Enter") return;
-    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
-      if (event.shiftKey) return;
+
+  // Short times, a divider per day, and the model only where it changes.
+  // An unrecognized timestamp is left as the server wrote it.
+  var stamp = /^(?<y>\d+)-(?<mo>\d+)-(?<d>\d+).(?<h>\d+):(?<mi>\d+)/;
+  document.querySelectorAll(".log").forEach(function (log) {
+    var lastDay = "";
+    var lastModel = "";
+    log.querySelectorAll(".entry").forEach(function (entry) {
+      var time = entry.querySelector("time");
+      var raw = time.textContent.trim();
+      var match = stamp.exec(raw);
+      if (match) {
+        var g = match.groups;
+        var when = new Date(+g.y, g.mo - 1, +g.d, +g.h, +g.mi);
+        var day = when.toLocaleDateString(undefined,
+          { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+        time.title = raw;
+        time.textContent = when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+        if (day !== lastDay) {
+          var divider = document.createElement("div");
+          divider.className = "divider small text-muted mb-3";
+          divider.textContent = day;
+          entry.before(divider);
+          lastDay = day;
+        }
+      }
+      var model = entry.querySelector(".model");
+      if (model) {
+        if (model.textContent === lastModel) model.classList.add("d-none");
+        lastModel = model.textContent;
+      }
+    });
+  });
+
+  // Opening a tool puts the cursor in its field.
+  document.getElementById("tools").addEventListener("shown.bs.collapse", function (event) {
+    var field = event.target.querySelector(".tool-focus");
+    if (field) field.focus();
+  });
+
+  var extractForm = document.getElementById("extract-form");
+  var extracting = false;
+  extractForm.addEventListener("submit", function (event) {
+    if (extracting) {
       event.preventDefault();
-      var start = box.selectionStart;
-      var end = box.selectionEnd;
-      box.value = box.value.slice(0, start) + "\n" + box.value.slice(end);
-      box.selectionStart = start + 1;
-      box.selectionEnd = start + 1;
       return;
     }
-    event.preventDefault();
-    form.requestSubmit();
+    extracting = true;
+    document.getElementById("extract-button").disabled = true;
+    show(document.getElementById("extracting"), "d-inline-flex");
   });
+
+  var form = document.getElementById("send-form");
+  var box = document.getElementById("text");
+  var log = document.getElementById("log");
+  var sending = false;
+
+  function latestFromUser() {
+    return Array.from(log.querySelectorAll(".from-user")).pop();
+  }
+  function squash(text) {
+    return text.replace(/\s+/g, " ").trim();
+  }
+
+  // Keep the text across a failed send: restore it unless it reached the log.
+  var draftKey = "chatter-draft-" + form.dataset.conversation;
+  var draft = sessionStorage.getItem(draftKey);
+  if (draft !== null) {
+    var latest = latestFromUser();
+    var logged = latest ? latest.querySelector(".copy-source").textContent : "";
+    if (squash(logged) !== squash(draft)) box.value = draft;
+    sessionStorage.removeItem(draftKey);
+  }
+
+  box.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
+    event.preventDefault();
+    if (event.ctrlKey || event.altKey || event.metaKey) {
+      box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
+      return;
+    }
+    if (!sending) form.requestSubmit();
+  });
+
   form.addEventListener("submit", function (event) {
     if (sending) {
       event.preventDefault();
       return;
     }
     sending = true;
+    sessionStorage.setItem(draftKey, box.value);
     document.getElementById("send-button").disabled = true;
     box.readOnly = true;
+
+    // Show the message at once. The real entry replaces it on the next page load.
+    var entry = document.createElement("div");
+    entry.className = "entry mb-3 text-end";
+    var bubble = document.createElement("div");
+    bubble.className = "bubble d-inline-block text-start message border rounded p-2 bg-primary-subtle";
+    bubble.textContent = box.value;
+    entry.append(bubble);
+    log.append(entry);
     var wait = document.getElementById("sending");
-    wait.classList.remove("d-none");
-    wait.classList.add("d-flex");
+    show(wait, "d-flex");
+    window.scrollTo(0, document.documentElement.scrollHeight);
+
+    // The browser reads the form after this handler returns, so clear it later.
+    setTimeout(function () { box.value = ""; }, 0);
+  });
+
+  // Back button: reload, rather than revive a page that is still locked.
+  window.addEventListener("pageshow", function (event) {
+    if (event.persisted) location.reload();
+  });
+
+  // Open at your latest message, so a long reply starts at its top.
+  history.scrollRestoration = "manual";
+  document.addEventListener("DOMContentLoaded", function () {
+    var target = latestFromUser();
+    if (target) {
+      var header = document.querySelector(".conv-header");
+      target.style.scrollMarginTop = (header.offsetHeight + 16) + "px";
+      target.scrollIntoView({ behavior: "instant", block: "start" });
+    }
+    box.focus({ preventScroll: true });
   });
 })();
 </script>
