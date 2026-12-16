@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 import pathlib
+from collections import deque
 
 import ezt
 import httpx
@@ -125,28 +126,52 @@ def _extraction_material(name: str, prompt_text: str, rows) -> str:
     return "\n\n".join(parts)
 
 
-def _message_views(rows):
-    views = []
-    for row in rows:
-        is_user = row.role == "user"
-        views.append(Box(
-            id=row.id,
-            content=row.content,
-            created_at=row.created_at,
-            model=row.model,
-            who="You" if is_user else "Assistant",
-            is_user=ezt.boolean(is_user),
-        ))
-    return views
+def _view(row):
+    is_user = row.role == "user"
+    return Box(
+        id=row.id,
+        content=row.content,
+        created_at=row.created_at,
+        model=row.model,
+        who="You" if is_user else "Assistant",
+        is_user=ezt.boolean(is_user),
+    )
+
+
+def _resolved_newest_first(conv):
+    """Yield included messages, latest first.
+
+    Start on this conversation and step backward through its own rows.
+    When those run out, cross to the parent and keep only rows at or
+    before this fork's cut. A missing cut means the parent chain is empty.
+    The next cross uses the parent's own cut, so a tail that fork already
+    left out stays left out.
+    """
+    cut = None
+    while conv is not None:
+        if cut is None:
+            dbmod.db().q_messages_desc.perform(conv.id)
+            yield from dbmod.db().q_messages_desc.fetchall()
+        else:
+            dbmod.db().q_messages_through.perform(conv.id, cut)
+            yield from dbmod.db().q_messages_through.fetchall()
+        if not conv.parent_id or conv.fork_message_id is None:
+            return
+        cut = conv.fork_message_id
+        conv = dbmod.db().q_conversation.first_row(conv.parent_id)
 
 
 def _render_conversation(conv, *, extraction=None, notice=None):
     cfg = _cfg()
-    dbmod.db().q_messages.perform(conv.id)
-    raw = list(dbmod.db().q_messages.fetchall())
-    messages = _message_views(raw)
-    last = dbmod.db().q_last_model.first_row(conv.id)
-    selected = last.model if last else str(cfg.models[0].id).strip()
+    # Newest first. appendleft restores the order the page shows.
+    messages = deque()
+    selected = None
+    for row in _resolved_newest_first(conv):
+        if selected is None and row.role == "assistant" and row.model:
+            selected = row.model
+        messages.appendleft(_view(row))
+    messages = list(messages)
+    selected = selected or str(cfg.models[0].id).strip()
     earlier = []
     shown = messages
     focus = quart.request.args.get("at")
@@ -166,6 +191,7 @@ def _render_conversation(conv, *, extraction=None, notice=None):
         selected_model=selected,
         extraction=extraction,
         notice=notice,
+        prompts=prompts.load_prompts(_prompts_dir()),
     )
     return _render("conversation.ezt", page)
 
@@ -203,6 +229,8 @@ def register(app: quart.Quart):
             prompt.title,
             prompt.text,
             dbmod.now_local(),
+            None,
+            None,
         )
         row = dbmod.db().q_last_id.first_row()
         return _see_other(f"/c/{row.id}")
@@ -225,6 +253,10 @@ def register(app: quart.Quart):
     async def do_delete_conversation():
         form = await quart.request.form
         conversation_id = int(form.get("conversation_id") or 0)
+        dbmod.db().q_children.perform(conversation_id)
+        if dbmod.db().q_children.fetchall():
+            await quart.flash("This conversation has a fork. Delete the fork first.", "danger")
+            return _see_other(f"/c/{conversation_id}")
         dbmod.db().c_delete_conversation.perform(conversation_id)
         return _see_other("/")
 
@@ -246,16 +278,20 @@ def register(app: quart.Quart):
             await quart.flash(f"Unknown model: {model_id}", "danger")
             return _see_other(back)
 
-        dbmod.db().q_messages.perform(conversation_id)
-        history = list(dbmod.db().q_messages.fetchall())
+        # Walk before the insert, or the new row would be sent twice.
+        history = deque()
+        seen_own_user = False
+        for row in _resolved_newest_first(conv):
+            if row.conversation_id == conversation_id and row.role == "user":
+                seen_own_user = True
+            history.appendleft(row)
+        messages = openrouter.build_messages(conv.prompt_text, history, user_text)
         when = dbmod.now_local()
         dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when)
         user_row = dbmod.db().q_last_id.first_row()
 
-        if conv.title == DEFAULT_TITLE and not any(row.role == "user" for row in history):
+        if conv.title == DEFAULT_TITLE and not seen_own_user:
             dbmod.db().c_rename_conversation.perform(user_text.splitlines()[0][:80], conversation_id)
-
-        messages = openrouter.build_messages(conv.prompt_text, history, user_text)
         transport = getattr(quart.current_app, "http_transport", None)
         try:
             result = await openrouter.complete(cfg, model_id, messages, transport=transport)
@@ -293,8 +329,9 @@ def register(app: quart.Quart):
             system = prompts.load_named(_prompts_dir(), "_extract.md")
         except prompts.OperatorPromptError as e:
             return _render_conversation(conv, notice=str(e))
-        dbmod.db().q_messages.perform(conversation_id)
-        rows = list(dbmod.db().q_messages.fetchall())
+        rows = deque()
+        for row in _resolved_newest_first(conv):
+            rows.appendleft(row)
         material = _extraction_material(name, conv.prompt_text, rows)
         messages = [
             {"role": "system", "content": system},
@@ -318,3 +355,33 @@ def register(app: quart.Quart):
         except httpx.HTTPError as e:
             return _render_conversation(conv, notice=f"OpenRouter request failed: {e}")
         return _render_conversation(conv, extraction=Box(name=name, text=result.text))
+
+    @app.post("/do-fork-prompt")
+    async def do_fork_prompt():
+        form = await quart.request.form
+        conversation_id = int(form.get("conversation_id") or 0)
+        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        back = f"/c/{conversation_id}"
+        name = (form.get("prompt_name") or "").strip()
+        prompt = _find_prompt(name)
+        if prompt is None:
+            await quart.flash(f"Unknown system prompt: {name}", "danger")
+            return _see_other(back)
+        # First row of the reverse walk is the last included message.
+        cut = None
+        for row in _resolved_newest_first(conv):
+            cut = row.id
+            break
+        title = f"{conv.title} · {prompt.title}"[:200]
+        dbmod.db().c_insert_conversation.perform(
+            title,
+            prompt.title,
+            prompt.text,
+            dbmod.now_local(),
+            conversation_id,
+            cut,
+        )
+        row = dbmod.db().q_last_id.first_row()
+        return _see_other(f"/c/{row.id}")

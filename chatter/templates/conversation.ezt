@@ -32,6 +32,27 @@
   <summary>Prompt text, fixed for this conversation</summary>
   <pre class="system-prompt border rounded p-2 mt-2 mb-0">[conv.prompt_text]</pre>
 </details>
+[if-any conv.parent_id]
+<p class="text-muted">Fork of <a href="/c/[conv.parent_id]">conversation [conv.parent_id]</a>. Messages written there, up to the cut, are the earlier scene.</p>
+[end]
+<details class="mb-3">
+  <summary>Fork with a new prompt</summary>
+  <p class="small text-muted mt-2">The next turn uses the new sheet plus this log. A sheet that contradicts the log fights it.</p>
+  <form method="post" action="/do-fork-prompt" class="row g-2 align-items-center">
+    <input type="hidden" name="conversation_id" value="[conv.id]">
+    <div class="col-auto">
+      <label class="visually-hidden" for="fork-prompt">System prompt</label>
+      <select class="form-select" id="fork-prompt" name="prompt_name">
+[for prompts]
+        <option value="[prompts.id]">[prompts.title]</option>
+[end]
+      </select>
+    </div>
+    <div class="col-auto">
+      <button class="btn btn-outline-secondary btn-sm" type="submit">Fork</button>
+    </div>
+  </form>
+</details>
 [if-any notice]
 <div class="alert alert-danger" role="alert">[notice]</div>
 [end]

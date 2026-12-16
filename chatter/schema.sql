@@ -5,6 +5,11 @@
    prompt_text is a copy of the chosen prompt file, taken when the
    conversation is created. Later edits to that file do not change it.
    That text is the system message on every turn of this conversation.
+
+   A fork is another row. parent_id is the conversation it was cut from.
+   fork_message_id is the last message included from that parent chain.
+   Messages stay on the conversation that wrote them. Nothing is copied.
+   Deleting a parent does not delete a child.
 */
 
 PRAGMA foreign_keys = ON;
@@ -14,7 +19,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     title TEXT NOT NULL,
     prompt_name TEXT NOT NULL,
     prompt_text TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    parent_id INTEGER REFERENCES conversations(id),
+    fork_message_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS messages (

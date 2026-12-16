@@ -2,11 +2,13 @@
 
 chatter:
   c_insert_conversation: |
-    INSERT INTO conversations (title, prompt_name, prompt_text, created_at)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO conversations
+      (title, prompt_name, prompt_text, created_at, parent_id, fork_message_id)
+    VALUES (?, ?, ?, ?, ?, ?)
   c_rename_conversation: UPDATE conversations SET title = ? WHERE id = ?
   c_delete_conversation: DELETE FROM conversations WHERE id = ?
   q_conversation: SELECT * FROM conversations WHERE id = ?
+  q_children: SELECT id FROM conversations WHERE parent_id = ?
   q_conversations: |
     SELECT id, title, prompt_name, created_at
     FROM conversations
@@ -18,9 +20,12 @@ chatter:
     SELECT * FROM messages
     WHERE conversation_id = ?
     ORDER BY id
-  q_last_model: |
-    SELECT model FROM messages
-    WHERE conversation_id = ? AND role = 'assistant' AND model IS NOT NULL
+  q_messages_desc: |
+    SELECT * FROM messages
+    WHERE conversation_id = ?
     ORDER BY id DESC
-    LIMIT 1
+  q_messages_through: |
+    SELECT * FROM messages
+    WHERE conversation_id = ? AND id <= ?
+    ORDER BY id DESC
   q_last_id: SELECT last_insert_rowid() AS id

@@ -237,6 +237,64 @@ async def test_flow():
             body = await missing.get_data(as_text=True)
             assert "Unknown system prompt" in body
 
+            forked = await client.post("/do-fork-prompt", form={
+                "conversation_id": "1",
+                "prompt_name": "terse",
+            })
+            assert forked.status_code == 303
+            assert forked.headers["Location"] == "/c/2"
+            child = await client.get("/c/2")
+            child_html = await child.get_data(as_text=True)
+            assert "Be brief." in child_html
+            assert "System prompt: Terse" in child_html
+            assert "Say &lt;b&gt;hi&lt;/b&gt;" in child_html
+            assert "hello back" in child_html
+            assert "Fork of" in child_html
+            child_row = dbmod.db().q_conversation.first_row(2)
+            assert child_row.parent_id == 1
+            assert child_row.fork_message_id == 4
+            assert child_row.prompt_text == "Be brief."
+
+            later = await client.post("/do-send", form={
+                "conversation_id": "1",
+                "model": "openai/gpt-4o-mini",
+                "text": "only on the parent",
+            })
+            assert later.status_code == 303
+            child_again = await client.get("/c/2")
+            child_again_html = await child_again.get_data(as_text=True)
+            assert "only on the parent" not in child_again_html
+
+            on_child = await client.post("/do-send", form={
+                "conversation_id": "2",
+                "model": "openai/gpt-4o-mini",
+                "text": "on the fork",
+            })
+            assert on_child.status_code == 303
+            assert on_child.headers["Location"] == "/c/2?at=7"
+            assert capture.body["messages"][0] == {"role": "system", "content": "Be brief."}
+            roles = [(m["role"], m["content"]) for m in capture.body["messages"][1:]]
+            assert roles == [
+                ("user", "Say <b>hi</b>"),
+                ("assistant", "hello back"),
+                ("user", "second"),
+                ("assistant", "hello back"),
+                ("user", "on the fork"),
+            ]
+
+            blocked = await client.post("/do-delete-conversation", form={
+                "conversation_id": "1",
+            }, follow_redirects=True)
+            blocked_html = await blocked.get_data(as_text=True)
+            assert "Delete the fork first" in blocked_html
+            assert dbmod.db().q_conversation.first_row(1) is not None
+
+            drop_child = await client.post("/do-delete-conversation", form={
+                "conversation_id": "2",
+            })
+            assert drop_child.status_code == 303
+            assert dbmod.db().q_conversation.first_row(2) is None
+
             deleted = await client.post("/do-delete-conversation", form={
                 "conversation_id": "1",
             })
