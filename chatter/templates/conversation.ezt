@@ -214,7 +214,11 @@
 
   // Copy buttons: the icon becomes a checkmark (or an X) for two seconds.
   document.querySelectorAll(".regen-form").forEach(function (regen) {
-    regen.addEventListener("submit", function () {
+    regen.addEventListener("submit", function (event) {
+      if (!confirm("Regenerate this reply as a new conversation? The original stays.")) {
+        event.preventDefault();
+        return;
+      }
       var chosen = document.getElementById("model");
       regen.querySelector(".regen-model").value = chosen.value;
       regen.querySelector("button").disabled = true;

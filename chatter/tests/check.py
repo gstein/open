@@ -303,6 +303,7 @@ async def test_flow():
             assert "only on the parent" not in regen_html
             assert "on the fork" not in regen_html
             assert 'action="/do-regenerate"' in regen_html
+            assert "Regenerate this reply as a new conversation?" in regen_html
 
             missing_reply = await client.post("/do-regenerate", form={
                 "conversation_id": "1",
