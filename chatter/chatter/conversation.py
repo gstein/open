@@ -12,10 +12,12 @@ from chatter import db as dbmod
 def _completion_text(row):
     """Text an older assistant row contributes to a chat completion.
 
-    A stored compact is sent as its text. The page does not use this. A
-    later rendering of a compact object belongs here, because that string
-    is part of the cached prefix.
+    None means the row adds nothing. The text null marks a clump member
+    whose record sits on a later reply. Any other stored compact is sent
+    as its text. The page does not use this.
     """
+    if row.role == "assistant" and row.compact == "null":
+        return None
     if row.role == "assistant" and row.compact:
         return row.compact
     return row.content
@@ -134,61 +136,97 @@ class Conversation:
         drops that row and every newer row, then the tail is counted on what
         remains. The last raw_tail stored messages use content. Older
         assistant rows use compact when it is set, and content when it is
-        not. User rows use content. user_text is appended after that tail,
-        so it does not push a stored message into the compacted prefix.
+        not. The text null adds nothing. User rows use content. user_text
+        is appended after that tail, so it does not push a stored message
+        into the compacted prefix.
         """
         rows = self._rows_oldest_first(omit_from)
         older_count = max(0, len(rows) - raw_tail)
         messages = [{"role": "system", "content": self.prompt_text}]
         for i, row in enumerate(rows):
-            text = _completion_text(row) if i < older_count else row.content
+            if i < older_count:
+                text = _completion_text(row)
+                if text is None:
+                    continue
+            else:
+                text = row.content
             messages.append({"role": row.role, "content": text})
         messages.append({"role": "user", "content": user_text})
         return messages
 
-    def next_compaction(self, raw_tail):
-        """The next assistant reply outside the raw tail with an empty compact, or None.
+    def next_clump(self, raw_tail, opening_assistants, clump_assistants):
+        """The next unfinished clump outside the raw tail, or None.
 
-        A stored value, including JSON null on a clump member, means that
-        reply is done. The pass clumps replies: the first call covers
-        opening_assistants, and each later call covers clump_assistants.
-        The record is written on the last reply of the clump. This method
-        does not call a model and does not write the column.
+        The opening clump is opening_assistants replies when no record
+        exists yet. Each later clump is clump_assistants. A short remainder
+        waits. The text null is done and is not a record. Nulls with no
+        record are left alone. This method does not call a model and does
+        not write the column.
+
+        Returns Box(previous_record, exchanges, null_ids, record_id).
+        exchanges are the raw user lines and assistant replies of the block,
+        oldest first. null_ids are the assistant replies that will store
+        null. record_id stores the object. previous_record is None on the
+        opening.
         """
+        if opening_assistants < 1 or clump_assistants < 1:
+            raise ValueError("clump sizes must be at least 1")
         rows = list(self._rows_oldest_first())
         cut = max(0, len(rows) - raw_tail)
-        target_index = None
+        start = None
         for i in range(cut):
             row = rows[i]
             if row.role == "assistant" and not row.compact:
-                target_index = i
+                start = i
                 break
-        if target_index is None:
+        if start is None:
             return None
-        target = rows[target_index]
-        previous_record = None
-        for row in reversed(rows[:target_index]):
-            if row.role == "assistant":
-                previous_record = row.compact or None
+
+        previous = None
+        saw_null = False
+        for row in reversed(rows[:start]):
+            if row.role != "assistant" or not row.compact:
+                continue
+            if row.compact == "null":
+                saw_null = True
+                continue
+            previous = row.compact
+            break
+        # A clump was left unfinished. Compacting past it would drop the missing object.
+        if previous is None and saw_null:
+            return None
+
+        size = opening_assistants if previous is None else clump_assistants
+        assistants = []
+        end = None
+        for i in range(start, cut):
+            row = rows[i]
+            if row.role != "assistant":
+                continue
+            if row.compact:
+                # A done reply before the clump is full. Do not skip ahead.
+                return None
+            assistants.append(row)
+            end = i
+            if len(assistants) == size:
                 break
-        user_index = None
-        for i in range(target_index - 1, -1, -1):
-            if rows[i].role == "user":
-                user_index = i
+        if len(assistants) < size:
+            return None
+
+        exchange_start = start
+        for i in range(start - 1, -1, -1):
+            if rows[i].role == "assistant":
                 break
-        next_user_line = None
-        for row in rows[target_index + 1:]:
-            if row.role == "user":
-                next_user_line = row.content
-                break
-        # Index 0 is a real row. None is the missing user line.
-        user_line = rows[user_index].content if user_index is not None else None
+            exchange_start = i
+        exchanges = [
+            Box(id=row.id, role=row.role, content=row.content)
+            for row in rows[exchange_start:end + 1]
+        ]
         return Box(
-            target_id=target.id,
-            previous_record=previous_record,
-            user_line=user_line,
-            target_reply=target.content,
-            next_user_line=next_user_line,
+            previous_record=previous,
+            exchanges=exchanges,
+            null_ids=[row.id for row in assistants[:-1]],
+            record_id=assistants[-1].id,
         )
 
     def fork(self, title, prompt_name, prompt_text, cut):

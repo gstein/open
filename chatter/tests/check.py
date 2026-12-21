@@ -138,15 +138,17 @@ def test_collectors():
         else:
             raise AssertionError("missing omit_from should fail")
 
-        target = conv.next_compaction(2)
-        assert target.target_id == ids[3]
+        target = conv.next_clump(2, 1, 1)
+        assert target.record_id == ids[3]
+        assert target.null_ids == []
         assert target.previous_record == "RECORD1"
-        assert target.user_line == "u2"
-        assert target.target_reply == "a2"
-        assert target.next_user_line == "u3"
+        assert [(row.role, row.content) for row in target.exchanges] == [
+            ("user", "u2"),
+            ("assistant", "a2"),
+        ]
 
         dbmod.db().c_set_compact.perform("RECORD2", ids[3])
-        assert conv.next_compaction(2) is None
+        assert conv.next_clump(2, 1, 1) is None
 
         child = conv.fork("Child", "Terse", "Be brief.", ids[1])
         _insert(child.id, "user", "on child")
@@ -163,12 +165,91 @@ def test_collectors():
         _insert(first.id, "user", "u1")
         first_reply = _insert(first.id, "assistant", "a1", "m")
         _insert(first.id, "user", "u2")
-        opening = first.next_compaction(0)
-        assert opening.target_id == first_reply
+        opening = first.next_clump(0, 1, 1)
+        assert opening.record_id == first_reply
+        assert opening.null_ids == []
         assert opening.previous_record is None
-        assert opening.user_line == "u1"
-        assert opening.target_reply == "a1"
-        assert opening.next_user_line == "u2"
+        assert [(row.role, row.content) for row in opening.exchanges] == [
+            ("user", "u1"),
+            ("assistant", "a1"),
+        ]
+        try:
+            first.next_clump(0, 0, 1)
+        except ValueError as e:
+            assert "at least 1" in str(e)
+        else:
+            raise AssertionError("a clump size below 1 should fail")
+
+
+def test_clumps():
+    """Null is skipped on the way out. The collector returns one full clump."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dbmod.open_db(Path(tmp) / "chats.db")
+        conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+        ids = []
+        for n in range(1, 6):
+            ids.append(_insert(conv.id, "user", f"u{n}"))
+            ids.append(_insert(conv.id, "assistant", f"a{n}", "m"))
+        reply_ids = ids[1::2]
+
+        # Four assistant replies sit outside a tail of one pair. Ten do not.
+        assert conv.next_clump(2, 10, 5) is None
+        clump = conv.next_clump(2, 2, 2)
+        assert clump.previous_record is None
+        assert clump.null_ids == [reply_ids[0]]
+        assert clump.record_id == reply_ids[1]
+        assert [(row.role, row.content) for row in clump.exchanges] == [
+            ("user", "u1"),
+            ("assistant", "a1"),
+            ("user", "u2"),
+            ("assistant", "a2"),
+        ]
+
+        dbmod.db().c_set_compact.perform("null", reply_ids[0])
+        dbmod.db().c_set_compact.perform("OBJECT", reply_ids[1])
+        assert [row.content for row in conv.display_messages()][:2] == ["u1", "a1"]
+        sent = conv.completion_messages("u6", raw_tail=2)
+        assert sent == [
+            {"role": "system", "content": "Be helpful."},
+            {"role": "user", "content": "u1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "OBJECT"},
+            {"role": "user", "content": "u3"},
+            {"role": "assistant", "content": "a3"},
+            {"role": "user", "content": "u4"},
+            {"role": "assistant", "content": "a4"},
+            {"role": "user", "content": "u5"},
+            {"role": "assistant", "content": "a5"},
+            {"role": "user", "content": "u6"},
+        ]
+
+        nxt = conv.next_clump(2, 2, 2)
+        assert nxt.previous_record == "OBJECT"
+        assert nxt.null_ids == [reply_ids[2]]
+        assert nxt.record_id == reply_ids[3]
+        assert [(row.role, row.content) for row in nxt.exchanges] == [
+            ("user", "u3"),
+            ("assistant", "a3"),
+            ("user", "u4"),
+            ("assistant", "a4"),
+        ]
+
+        # A done reply inside the next span stops the collector.
+        dbmod.db().c_set_compact.perform("OBJECT2", reply_ids[3])
+        assert conv.next_clump(2, 2, 2) is None
+
+        # The tail stays raw even when its compact is null.
+        dbmod.db().c_set_compact.perform("null", reply_ids[4])
+        tailed = conv.completion_messages("u6", raw_tail=2)
+        assert tailed[-2] == {"role": "assistant", "content": "a5"}
+
+        half = Conversation.create("Half", "Helpful", "Be helpful.")
+        _insert(half.id, "user", "u1")
+        half_reply = _insert(half.id, "assistant", "a1", "m")
+        _insert(half.id, "user", "u2")
+        _insert(half.id, "assistant", "a2", "m")
+        dbmod.db().c_set_compact.perform("null", half_reply)
+        assert half.next_clump(0, 2, 2) is None
 
 
 class Capture:
@@ -460,6 +541,7 @@ def main():
     test_validate()
     test_load_prompts()
     test_collectors()
+    test_clumps()
     asyncio.run(test_json_object())
     asyncio.run(test_flow())
     print("ok")
