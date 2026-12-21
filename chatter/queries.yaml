@@ -15,8 +15,9 @@ chatter:
     FROM conversations
     ORDER BY id DESC
   c_insert_message: |
-    INSERT INTO messages (conversation_id, role, content, model, created_at)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO messages (conversation_id, role, content, model, created_at, prompt_tokens)
+    VALUES (?, ?, ?, ?, ?, ?)
+  c_set_compact: UPDATE messages SET compact = ? WHERE id = ?
   q_messages: |
     SELECT * FROM messages
     WHERE conversation_id = ?

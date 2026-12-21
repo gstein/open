@@ -260,7 +260,7 @@ def register(app: quart.Quart):
         messages = openrouter.build_messages(conv.prompt_text, history, user_text)
         _LOGGER.info(f"Send conversation={conversation_id} model={model_id} history={len(history)}")
         when = dbmod.now_local()
-        dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when)
+        dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when, None)
         user_row = dbmod.db().q_last_id.first_row()
 
         if conv.title == DEFAULT_TITLE and not seen_own_user:
@@ -284,7 +284,7 @@ def register(app: quart.Quart):
             return _see_other(f"{back}?at={user_row.id}")
 
         dbmod.db().c_insert_message.perform(
-            conversation_id, "assistant", result.text, model_id, dbmod.now_local(),
+            conversation_id, "assistant", result.text, model_id, dbmod.now_local(), None,
         )
         return _see_other(f"{back}?at={user_row.id}")
 
@@ -385,7 +385,7 @@ def register(app: quart.Quart):
             transport = getattr(quart.current_app, "http_transport", None)
             result = await openrouter.complete(cfg, model_id, messages, transport=transport)
             dbmod.db().c_insert_message.perform(
-                child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                child.id, "assistant", result.text, model_id, dbmod.now_local(), None,
             )
         except openrouter.MissingKey as e:
             err = str(e)

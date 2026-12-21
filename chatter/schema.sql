@@ -10,6 +10,12 @@
    fork_message_id is the last message included from that parent chain.
    Messages stay on the conversation that wrote them. Nothing is copied.
    Deleting a parent does not delete a child.
+
+   compact is the object written for an assistant reply, when a pass has
+   run. Empty means the reply is still raw. prompt_tokens is the prompt
+   count from the completion that wrote that reply. User rows leave it empty.
+   Both stay on the shared message, so every conversation that includes
+   the row can see them. Gather still chooses raw or compact per conversation.
 */
 
 PRAGMA foreign_keys = ON;
@@ -30,5 +36,7 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     content TEXT NOT NULL,
     model TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    compact TEXT,
+    prompt_tokens INTEGER
 );
