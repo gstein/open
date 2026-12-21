@@ -233,6 +233,7 @@ def register(app: quart.Quart):
             None,
         )
         row = dbmod.db().q_last_id.first_row()
+        _LOGGER.info(f"Created conversation={row.id} prompt={name}")
         return _see_other(f"/c/{row.id}")
 
     @app.post("/do-rename-conversation")
@@ -247,6 +248,7 @@ def register(app: quart.Quart):
         if conv is None:
             return "No such conversation", 404
         dbmod.db().c_rename_conversation.perform(title[:200], conversation_id)
+        _LOGGER.info(f"Renamed conversation={conversation_id}")
         return _see_other(f"/c/{conversation_id}")
 
     @app.post("/do-delete-conversation")
@@ -258,6 +260,7 @@ def register(app: quart.Quart):
             await quart.flash("This conversation has a fork. Delete the fork first.", "danger")
             return _see_other(f"/c/{conversation_id}")
         dbmod.db().c_delete_conversation.perform(conversation_id)
+        _LOGGER.info(f"Deleted conversation={conversation_id}")
         return _see_other("/")
 
     @app.post("/do-send")
@@ -286,6 +289,7 @@ def register(app: quart.Quart):
                 seen_own_user = True
             history.appendleft(row)
         messages = openrouter.build_messages(conv.prompt_text, history, user_text)
+        _LOGGER.info(f"Send conversation={conversation_id} model={model_id} history={len(history)}")
         when = dbmod.now_local()
         dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when)
         user_row = dbmod.db().q_last_id.first_row()
@@ -384,4 +388,89 @@ def register(app: quart.Quart):
             cut,
         )
         row = dbmod.db().q_last_id.first_row()
+        _LOGGER.info(f"Fork conversation={conversation_id} child={row.id} cut={cut} prompt={name}")
         return _see_other(f"/c/{row.id}")
+
+    @app.post("/do-regenerate")
+    async def do_regenerate():
+        form = await quart.request.form
+        cfg = _cfg()
+        conversation_id = int(form.get("conversation_id") or 0)
+        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        back = f"/c/{conversation_id}"
+        message_id = int(form.get("message_id") or 0)
+        model_id = (form.get("model") or "").strip()
+        if _model(cfg, model_id) is None:
+            await quart.flash(f"Unknown model: {model_id}", "danger")
+            return _see_other(back)
+
+        # Newest-first. Drop the chosen reply and anything after it.
+        # What remains ends at the user message that produced that reply.
+        seen = False
+        kept = deque()
+        for row in _resolved_newest_first(conv):
+            if not seen:
+                if row.id == message_id and row.role == "assistant":
+                    seen = True
+                continue
+            kept.appendleft(row)
+        if not seen or not kept or kept[-1].role != "user":
+            await quart.flash("That reply is not in this conversation.", "danger")
+            return _see_other(back)
+        user_row = kept.pop()
+        messages = openrouter.build_messages(conv.prompt_text, kept, user_row.content)
+        title = f"{conv.title} · regen"[:200]
+
+        # The new conversation and its reply commit together. A failed call
+        # rolls the conversation back, so no empty fork is left behind.
+        conn = dbmod.db().conn
+        conn.execute("BEGIN")
+        err = None
+        child = None
+        _LOGGER.info(
+            f"Regenerate conversation={conversation_id} message={message_id} "
+            f"cut={user_row.id} model={model_id} history={len(kept)}"
+        )
+        try:
+            dbmod.db().c_insert_conversation.perform(
+                title,
+                conv.prompt_name,
+                conv.prompt_text,
+                dbmod.now_local(),
+                conversation_id,
+                user_row.id,
+            )
+            child = dbmod.db().q_last_id.first_row()
+            transport = getattr(quart.current_app, "http_transport", None)
+            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+            dbmod.db().c_insert_message.perform(
+                child.id, "assistant", result.text, model_id, dbmod.now_local(),
+            )
+        except openrouter.MissingKey as e:
+            err = str(e)
+        except openrouter.OpenRouterError as e:
+            err = str(e)
+        except httpx.HTTPStatusError as e:
+            detail = e.response.text[:300] if e.response is not None else str(e)
+            status = e.response.status_code if e.response is not None else "unknown"
+            err = f"OpenRouter returned HTTP {status}: {detail}"
+        except httpx.HTTPError as e:
+            err = f"OpenRouter request failed: {e}"
+        except Exception:
+            err = "failed"
+            raise
+        finally:
+            if err:
+                conn.rollback()
+                _LOGGER.info(
+                    f"Regenerate rolled back conversation={conversation_id} message={message_id}"
+                )
+            else:
+                conn.commit()
+                _LOGGER.info(f"Regenerate committed child={child.id}")
+        if err:
+            await quart.flash(err, "danger")
+            return _see_other(back)
+        return _see_other(f"/c/{child.id}?at={user_row.id}")

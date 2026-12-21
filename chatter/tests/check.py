@@ -281,6 +281,37 @@ async def test_flow():
                 ("user", "on the fork"),
             ]
 
+            regen = await client.post("/do-regenerate", form={
+                "conversation_id": "1",
+                "message_id": "4",
+                "model": "openai/gpt-4o-mini",
+            })
+            assert regen.status_code == 303
+            assert regen.headers["Location"] == "/c/3?at=3"
+            assert capture.body["messages"] == [
+                {"role": "system", "content": "Be helpful."},
+                {"role": "user", "content": "Say <b>hi</b>"},
+                {"role": "assistant", "content": "hello back"},
+                {"role": "user", "content": "second"},
+            ]
+            regen_row = dbmod.db().q_conversation.first_row(3)
+            assert regen_row.parent_id == 1
+            assert regen_row.fork_message_id == 3
+            assert regen_row.prompt_text == "Be helpful."
+            regen_page = await client.get("/c/3")
+            regen_html = await regen_page.get_data(as_text=True)
+            assert "only on the parent" not in regen_html
+            assert "on the fork" not in regen_html
+            assert 'action="/do-regenerate"' in regen_html
+
+            missing_reply = await client.post("/do-regenerate", form={
+                "conversation_id": "1",
+                "message_id": "1",
+                "model": "openai/gpt-4o-mini",
+            }, follow_redirects=True)
+            missing_html = await missing_reply.get_data(as_text=True)
+            assert "not in this conversation" in missing_html
+
             blocked = await client.post("/do-delete-conversation", form={
                 "conversation_id": "1",
             }, follow_redirects=True)
@@ -293,6 +324,11 @@ async def test_flow():
             })
             assert drop_child.status_code == 303
             assert dbmod.db().q_conversation.first_row(2) is None
+            drop_regen = await client.post("/do-delete-conversation", form={
+                "conversation_id": "3",
+            })
+            assert drop_regen.status_code == 303
+            assert dbmod.db().q_conversation.first_row(3) is None
 
             deleted = await client.post("/do-delete-conversation", form={
                 "conversation_id": "1",

@@ -138,7 +138,12 @@
 [if-any earlier.is_user]
         <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
 [else]
-        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+        <form method="post" action="/do-regenerate" class="d-inline regen-form">
+          <input type="hidden" name="conversation_id" value="[conv.id]">
+          <input type="hidden" name="message_id" value="[earlier.id]">
+          <input type="hidden" name="model" value="" class="regen-model">
+          <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+        </form>
 [end]
         <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
       </div>
@@ -158,7 +163,12 @@
 [if-any messages.is_user]
       <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
 [else]
-      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+      <form method="post" action="/do-regenerate" class="d-inline regen-form">
+        <input type="hidden" name="conversation_id" value="[conv.id]">
+        <input type="hidden" name="message_id" value="[messages.id]">
+        <input type="hidden" name="model" value="" class="regen-model">
+        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+      </form>
 [end]
       <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
     </div>
@@ -203,6 +213,15 @@
   }
 
   // Copy buttons: the icon becomes a checkmark (or an X) for two seconds.
+  document.querySelectorAll(".regen-form").forEach(function (regen) {
+    regen.addEventListener("submit", function () {
+      var chosen = document.getElementById("model");
+      regen.querySelector(".regen-model").value = chosen.value;
+      regen.querySelector("button").disabled = true;
+      show(document.getElementById("sending"), "d-flex");
+    });
+  });
+
   document.querySelectorAll(".copy-btn").forEach(function (btn) {
     var icon = btn.querySelector("i");
     var timer;
