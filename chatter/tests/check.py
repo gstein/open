@@ -262,6 +262,7 @@ async def test_flow():
 
             assert capture.body["model"] == "openai/gpt-4o-mini"
             assert "temperature" not in capture.body
+            assert "response_format" not in capture.body
             assert capture.body["messages"] == [
                 {"role": "system", "content": "Be helpful."},
                 {"role": "user", "content": "Say <b>hi</b>"},
@@ -428,10 +429,38 @@ async def test_flow():
             assert dbmod.db().q_messages.fetchall() == []
 
 
+async def test_json_object():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "model": "m",
+            "choices": [{"message": {"role": "assistant", "content": "{\"a\": 1}"}}],
+            "usage": {"prompt_tokens": 3},
+        })
+
+    transport = httpx.MockTransport(handler)
+    messages = [{"role": "user", "content": "Reply with a json object."}]
+    plain = await openrouter.complete(cfg(), "m", messages, transport=transport)
+    assert plain.text == '{"a": 1}'
+    assert plain.prompt_tokens == 3
+    assert "response_format" not in seen[0]
+    asked = await openrouter.complete(
+        cfg(), "m", messages, json_object=True, transport=transport,
+    )
+    assert asked.text == '{"a": 1}'
+    assert seen[1]["response_format"] == {"type": "json_object"}
+    assert seen[1]["model"] == "m"
+    assert seen[1]["messages"] == messages
+    assert "temperature" not in seen[1]
+
+
 def main():
     test_validate()
     test_load_prompts()
     test_collectors()
+    asyncio.run(test_json_object())
     asyncio.run(test_flow())
     print("ok")
 

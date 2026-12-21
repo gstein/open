@@ -20,13 +20,15 @@ class OpenRouterError(Exception):
     """The provider answered, but not with assistant text."""
 
 
-async def complete(cfg, model: str, messages: list[dict], *, transport=None) -> Box:
+async def complete(cfg, model: str, messages: list[dict], *, json_object=False, transport=None) -> Box:
     """POST messages to OpenRouter. Returns Box(text, model, prompt_tokens).
 
-    prompt_tokens is the usage count from this response, or None when the
-    response has none. transport is an httpx transport. Tests pass a
-    MockTransport. Left None, httpx opens the network. HTTP failures are
-    raised as OpenRouterError.
+    json_object asks the model for one JSON object, via response_format
+    type json_object. The reply stays the raw content string. Chat,
+    regenerate, and extract leave the flag off. prompt_tokens is the usage
+    count from this response, or None when the response has none. transport
+    is an httpx transport. Tests pass a MockTransport. Left None, httpx
+    opens the network. HTTP failures are raised as OpenRouterError.
     """
     key = str(cfg.openrouter.api_key).strip()
     if not key or key.startswith("sk-or-..."):
@@ -38,7 +40,11 @@ async def complete(cfg, model: str, messages: list[dict], *, transport=None) -> 
         "X-Title": cfg.openrouter.title,
     }
     body = {"model": model, "messages": messages}
-    _LOGGER.info(f"OpenRouter model={model} messages={len(messages)}")
+    if json_object:
+        # OpenRouter chat completions accept this. A schema is a different type.
+        body["response_format"] = {"type": "json_object"}
+    shape = " json_object" if json_object else ""
+    _LOGGER.info(f"OpenRouter model={model} messages={len(messages)}{shape}")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=30.0), transport=transport) as client:
             response = await client.post(CHAT_URL, headers=headers, json=body)
