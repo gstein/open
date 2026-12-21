@@ -582,6 +582,10 @@ async def test_compaction_button():
             shown = await page(ready.id)
             assert 'action="/do-compact"' in shown
             assert ">Compact</button>" in shown
+            assert (
+                'title="The last reply used 40 prompt tokens. '
+                'The working window for GPT-4o mini is 40."'
+            ) in shown
 
             short, _ = _measured_log(9, 40)
             assert "/do-compact" not in await page(short.id)

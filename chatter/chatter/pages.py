@@ -145,24 +145,29 @@ def _view(row):
     )
 
 
-def _needs_compaction(conv, cfg, model_id, prompt_tokens):
-    """True when the header should offer compaction.
+def _compaction_reason(conv, cfg, model_id, prompt_tokens):
+    """Hover text when compaction is warranted, else None.
 
     The selected chat model has a working_tokens limit, the latest
     assistant prompt count has reached it, and a full clump is waiting
-    outside the raw tail.
+    outside the raw tail. The text names both numbers.
     """
     model = _model(cfg, model_id)
     if model is None or prompt_tokens is None:
-        return False
+        return None
     limit = model.get("working_tokens")
     if not limit or int(prompt_tokens) < int(limit):
-        return False
-    return conv.next_clump(
+        return None
+    if conv.next_clump(
         int(cfg.compaction.raw_messages),
         int(cfg.compaction.opening_assistants),
         int(cfg.compaction.clump_assistants),
-    ) is not None
+    ) is None:
+        return None
+    return (
+        f"The last reply used {int(prompt_tokens)} prompt tokens. "
+        f"The working window for {model.label} is {int(limit)}."
+    )
 
 
 def _render_conversation(conv, *, extraction=None, notice=None):
@@ -187,6 +192,7 @@ def _render_conversation(conv, *, extraction=None, notice=None):
                 earlier = messages[:i]
                 shown = messages[i:]
                 break
+    compact_reason = _compaction_reason(conv, cfg, selected, latest_tokens)
     page = _page(
         title=conv.title,
         conv=conv,
@@ -197,9 +203,8 @@ def _render_conversation(conv, *, extraction=None, notice=None):
         extraction=extraction,
         notice=notice,
         prompts=prompts.load_prompts(_prompts_dir()),
-        needs_compaction=ezt.boolean(
-            _needs_compaction(conv, cfg, selected, latest_tokens)
-        ),
+        needs_compaction=ezt.boolean(compact_reason),
+        compact_reason=compact_reason,
     )
     return _render("conversation.ezt", page)
 

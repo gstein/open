@@ -33,7 +33,8 @@
     [if-any needs_compaction]
     <form method="post" action="/do-compact" class="ms-auto mb-0">
       <input type="hidden" name="conversation_id" value="[conv.id]">
-      <button class="btn btn-warning btn-sm" type="submit">Compact</button>
+      <button class="btn btn-warning btn-sm" type="submit"
+              title="[compact_reason]" aria-label="Compact. [compact_reason]">Compact</button>
     </form>
     [end]
     <div class="dropdown[if-any needs_compaction][else] ms-auto[end]">
