@@ -320,6 +320,7 @@ async def test_flow():
             assert "spinner-border" in empty_html
             assert "list-group" not in empty_html
             assert "/do-compact" not in empty_html
+            assert 'href="/c/1/compact"' in empty_html
 
             # Editing the file after creation must not change the stored copy.
             helpful.write_text("---\ntitle: Helpful\n---\n\nREWRITTEN PROMPT THAT MUST NOT BE SENT\n")
@@ -342,6 +343,7 @@ async def test_flow():
             assert "REWRITTEN" not in page
             assert "Be helpful." in page
             assert "/do-compact" not in page
+            assert 'href="/c/1/compact"' in page
 
             assert capture.body["model"] == "openai/gpt-4o-mini"
             assert "temperature" not in capture.body
@@ -539,6 +541,87 @@ async def test_json_object():
     assert "temperature" not in seen[1]
 
 
+def test_compaction_report():
+    """Dashboard counts follow the gather rules and the clump rules."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dbmod.open_db(Path(tmp) / "chats.db")
+        conv = Conversation.create("Chat", "Helpful", "P")
+        _insert(conv.id, "user", "UU")
+        first = _insert(conv.id, "assistant", "AAAA", "m")
+        _insert(conv.id, "user", "U")
+        _insert(conv.id, "assistant", "BB", "m", 10)
+
+        report = conv.compaction_report(2, 1, 1)
+        assert report.measured == 10
+        assert report.raw_before_measured == 1 + 2 + 4 + 1
+        assert report.gathered_chars == 1 + 2 + 4 + 1 + 2
+        assert report.eligible == 1
+        assert report.state == "ready"
+        assert report.next_kind == "opening"
+        assert report.clumps_remaining == 1
+        assert report.next_record_id == first
+        assert conv.next_clump(2, 1, 1).record_id == first
+
+        dbmod.db().c_set_compact.perform("RR", first)
+        done = conv.compaction_report(2, 1, 1)
+        assert done.state == "done"
+        assert done.gathered_chars == 1 + 2 + 2 + 1 + 2
+        assert done.sent_record_chars == 2
+        assert done.records == 1
+        assert done.replaced_chars == 4
+        assert done.record_chars == 2
+        assert done.clumps[0].folded == 1
+        assert conv.next_clump(2, 1, 1) is None
+
+        short = Conversation.create("Short", "Helpful", "P")
+        _insert(short.id, "user", "U")
+        _insert(short.id, "assistant", "AA", "m", 4)
+        assert short.compaction_report(0, 2, 2).state == "short"
+        assert short.compaction_report(0, 2, 2).short_by == 1
+
+        blocked = Conversation.create("Blocked", "Helpful", "P")
+        _insert(blocked.id, "user", "U")
+        folded = _insert(blocked.id, "assistant", "AA", "m")
+        _insert(blocked.id, "user", "U")
+        _insert(blocked.id, "assistant", "BB", "m")
+        dbmod.db().c_set_compact.perform("null", folded)
+        assert blocked.compaction_report(0, 2, 2).state == "blocked"
+        assert blocked.next_clump(0, 2, 2) is None
+
+        hole = Conversation.create("Hole", "Helpful", "P")
+        _insert(hole.id, "user", "U")
+        _insert(hole.id, "assistant", "AA", "m")
+        _insert(hole.id, "user", "U")
+        later = _insert(hole.id, "assistant", "BB", "m")
+        dbmod.db().c_set_compact.perform("RR", later)
+        assert hole.compaction_report(0, 2, 2).state == "hole"
+        assert hole.next_clump(0, 2, 2) is None
+
+        wide = Conversation.create("Wide", "Helpful", "P")
+        ids = []
+        for text in ("AA", "BBB", "CC", "DDDD"):
+            _insert(wide.id, "user", "U")
+            ids.append(_insert(wide.id, "assistant", text, "m"))
+        _insert(wide.id, "assistant", "tail", "m", 8)
+        wide_report = wide.compaction_report(1, 2, 2)
+        assert wide_report.state == "ready"
+        assert wide_report.clumps_remaining == 2
+        assert wide_report.full_chars == 2 + 3 + 2 + 4
+        assert wide_report.leftover_replies == 0
+        assert wide_report.next_record_id == ids[1]
+        dbmod.db().c_set_compact.perform("null", ids[0])
+        dbmod.db().c_set_compact.perform("OBJ", ids[1])
+        later_report = wide.compaction_report(1, 2, 2)
+        assert later_report.state == "ready"
+        assert later_report.next_kind == "continuation"
+        assert later_report.records == 1
+        assert later_report.folded == 1
+        assert later_report.replaced_chars == 2 + 3
+        assert later_report.clumps[0].folded == 2
+        assert later_report.skipped_nulls == 1
+        assert later_report.skipped_chars == 2
+
+
 def _measured_log(assistants_outside, prompt_tokens):
     """assistants_outside pairs, then a raw tail of 30. The last reply holds the count."""
     conv = Conversation.create("Chat", "Helpful", "Be helpful.")
@@ -576,19 +659,33 @@ async def test_compaction_button():
 
         async with app.test_client() as client:
             low, _ = _measured_log(10, 39)
-            assert "/do-compact" not in await page(low.id)
+            low_html = await page(low.id)
+            assert "/do-compact" not in low_html
+            assert f'href="/c/{low.id}/compact"' in low_html
+            assert ">Compact</a>" not in low_html
 
             ready, _ = _measured_log(10, 40)
             shown = await page(ready.id)
-            assert 'action="/do-compact"' in shown
-            assert ">Compact</button>" in shown
+            assert f'href="/c/{ready.id}/compact"' in shown
+            assert ">Compact</a>" in shown
+            assert 'action="/do-compact"' not in shown
             assert (
                 'title="The last reply used 40 prompt tokens. '
                 'The working window for GPT-4o mini is 40."'
             ) in shown
+            board = await client.get(f"/c/{ready.id}/compact")
+            assert board.status_code == 200
+            board_html = await board.get_data(as_text=True)
+            assert "This page does not run a pass." in board_html
+            assert "The last reply is at the working window." in board_html
+            assert "GPT-4o mini" in board_html
+            assert "~x-ai/grok-latest" in board_html
+            assert "1 full clump can run." in board_html
+            missing = await client.get("/c/999/compact")
+            assert missing.status_code == 404
 
             short, _ = _measured_log(9, 40)
-            assert "/do-compact" not in await page(short.id)
+            assert ">Compact</a>" not in await page(short.id)
 
             done, reply_ids = _measured_log(10, 40)
             for reply_id in reply_ids[:-1]:
@@ -605,6 +702,7 @@ def main():
     test_load_prompts()
     test_collectors()
     test_clumps()
+    test_compaction_report()
     asyncio.run(test_json_object())
     asyncio.run(test_flow())
     asyncio.run(test_compaction_button())

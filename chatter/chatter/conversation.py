@@ -9,6 +9,61 @@ from box import Box
 from chatter import db as dbmod
 
 
+def _clump_run(eligible, opening_assistants, clump_assistants):
+    """The unfinished run outside the tail, and why a clump is or isn't ready.
+
+    Returns state, the consecutive empty replies the pass would take, how
+    many stored replies sit after that run, the size of the next clump, and
+    "opening" or "continuation".
+    """
+    start = None
+    for i, row in enumerate(eligible):
+        if not row.compact:
+            start = i
+            break
+    if start is None:
+        state = "done"
+        for row in reversed(eligible):
+            if not row.compact:
+                continue
+            if row.compact == "null":
+                state = "blocked"
+            break
+        return state, [], 0, 0, ""
+
+    previous = None
+    saw_null = False
+    for row in reversed(eligible[:start]):
+        if not row.compact:
+            continue
+        if row.compact == "null":
+            saw_null = True
+            continue
+        previous = row.compact
+        break
+    if previous is None and saw_null:
+        return "blocked", [], 0, opening_assistants, "opening"
+
+    run = []
+    stored_after = 0
+    hit_stored = False
+    for row in eligible[start:]:
+        if row.compact:
+            hit_stored = True
+        if hit_stored:
+            if row.compact:
+                stored_after += 1
+            continue
+        run.append(row)
+    kind = "opening" if previous is None else "continuation"
+    need = opening_assistants if previous is None else clump_assistants
+    if stored_after and len(run) < need:
+        return "hole", run, stored_after, need, kind
+    if len(run) < need:
+        return "short", run, stored_after, need, kind
+    return "ready", run, stored_after, need, kind
+
+
 def _completion_text(row):
     """Text an older assistant row contributes to a chat completion.
 
@@ -227,6 +282,137 @@ class Conversation:
             exchanges=exchanges,
             null_ids=[row.id for row in assistants[:-1]],
             record_id=assistants[-1].id,
+        )
+
+    def compaction_report(self, raw_tail, opening_assistants, clump_assistants):
+        """Counts for the compaction dashboard. Does not call a model or write.
+
+        Token estimates are not made here. The page divides character totals
+        by four. State is ready, short, blocked, hole, or done, matching
+        next_clump: a full clump is ready, a short remainder waits, nulls
+        with no record are blocked, and a stored compact inside the next
+        clump is a hole.
+        """
+        if opening_assistants < 1 or clump_assistants < 1:
+            raise ValueError("clump sizes must be at least 1")
+        rows = list(self._rows_oldest_first())
+        cut = max(0, len(rows) - raw_tail)
+        users = assistants = 0
+        user_chars = assistant_chars = 0
+        own_messages = inherited_messages = 0
+        measured = None
+        measured_at = None
+        model_id = None
+        for i, row in enumerate(rows):
+            if row.conversation_id == self.id:
+                own_messages += 1
+            else:
+                inherited_messages += 1
+            if row.role == "user":
+                users += 1
+                user_chars += len(row.content)
+            elif row.role == "assistant":
+                assistants += 1
+                assistant_chars += len(row.content)
+                measured = row.prompt_tokens
+                measured_at = i
+                if row.model:
+                    model_id = row.model
+        raw_before = None
+        if measured_at is not None:
+            raw_before = len(self.prompt_text) + sum(len(row.content) for row in rows[:measured_at])
+
+        sent_user = sent_raw = sent_record = skipped_nulls = skipped_chars = 0
+        for i, row in enumerate(rows):
+            if i < cut and row.role == "assistant" and row.compact == "null":
+                skipped_nulls += 1
+                skipped_chars += len(row.content)
+                continue
+            if i < cut and row.role == "assistant" and row.compact:
+                sent_record += len(row.compact)
+                continue
+            if row.role == "user":
+                sent_user += len(row.content)
+            elif row.role == "assistant":
+                sent_raw += len(row.content)
+        tail = rows[cut:]
+        gathered = len(self.prompt_text) + sent_user + sent_raw + sent_record
+
+        eligible = [row for row in rows[:cut] if row.role == "assistant"]
+        folded = sum(1 for row in eligible if row.compact == "null")
+        clumps = []
+        pending = []
+        for row in eligible:
+            if not row.compact:
+                break
+            if row.compact == "null":
+                pending.append(row)
+                continue
+            original = sum(len(item.content) for item in pending) + len(row.content)
+            clumps.append(Box(
+                record_id=row.id,
+                folded=len(pending) + 1,
+                original_chars=original,
+                record_chars=len(row.compact),
+            ))
+            pending = []
+
+        state, run, stored_after, next_need, next_kind = _clump_run(
+            eligible, opening_assistants, clump_assistants,
+        )
+        if len(run) >= next_need and next_need:
+            full = run[:next_need]
+            rest = run[next_need:]
+            take = (len(rest) // clump_assistants) * clump_assistants
+            full.extend(rest[:take])
+            leftover = rest[take:]
+            short_by = 0
+            clumps_remaining = 1 + len(rest) // clump_assistants
+        else:
+            full = []
+            leftover = run
+            short_by = next_need - len(run) if state == "short" else 0
+            clumps_remaining = 0
+        next_record_id = run[next_need - 1].id if state == "ready" else None
+        return Box(
+            messages=len(rows),
+            users=users,
+            assistants=assistants,
+            own_messages=own_messages,
+            inherited_messages=inherited_messages,
+            prompt_chars=len(self.prompt_text),
+            user_chars=user_chars,
+            assistant_chars=assistant_chars,
+            model_id=model_id,
+            measured=measured,
+            raw_before_measured=raw_before,
+            gathered_chars=gathered,
+            sent_user_chars=sent_user,
+            sent_assistant_raw_chars=sent_raw,
+            sent_record_chars=sent_record,
+            skipped_nulls=skipped_nulls,
+            skipped_chars=skipped_chars,
+            tail_messages=len(tail),
+            tail_chars=sum(len(row.content) for row in tail),
+            tail_assistants=sum(1 for row in tail if row.role == "assistant"),
+            eligible=len(eligible),
+            folded=folded,
+            records=len(clumps),
+            replaced_chars=sum(clump.original_chars for clump in clumps),
+            record_chars=sum(clump.record_chars for clump in clumps),
+            clumps=clumps,
+            state=state,
+            unfinished=len(run),
+            unfinished_chars=sum(len(row.content) for row in run),
+            full_chars=sum(len(row.content) for row in full),
+            leftover_replies=len(leftover),
+            leftover_chars=sum(len(row.content) for row in leftover),
+            clumps_remaining=clumps_remaining,
+            short_by=short_by,
+            next_need=next_need,
+            next_kind=next_kind,
+            next_record_id=next_record_id,
+            stored_after=stored_after,
         )
 
     def fork(self, title, prompt_name, prompt_text, cut):

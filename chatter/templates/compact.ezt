@@ -1,0 +1,168 @@
+[include "header.ezt"]
+
+<div class="d-flex align-items-baseline gap-3 mb-3">
+  <div>
+    <h1 class="h4 mb-0">Compaction</h1>
+    <div class="text-muted">[conv.title]</div>
+  </div>
+  <a class="ms-auto" href="/c/[conv.id]">Back to the conversation</a>
+</div>
+
+<p>[stats.status]</p>
+<p class="small text-muted">
+  [stats.model_label] ([stats.model_id]).
+  Compressor [stats.compressor].
+  Raw tail [stats.raw_messages].
+  Opening clump [stats.opening].
+  Later clumps [stats.clump].
+  This page does not run a pass.
+</p>
+
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Last measured</div>
+        <div class="fs-4">[stats.measured]</div>
+        <div class="small">prompt tokens on the last reply</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Working window</div>
+        <div class="fs-4">[stats.window]</div>
+        <div class="small">[stats.headroom]</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Gathered now</div>
+        <div class="fs-4">[stats.gathered_tokens]</div>
+        <div class="small">[stats.gathered_chars] characters, about this many tokens</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Full clumps left</div>
+        <div class="fs-4">[stats.clumps_remaining]</div>
+        <div class="small">[stats.unfinished] assistant replies still raw outside the tail</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2 class="h6 text-uppercase text-muted">The log</h2>
+<div class="row g-3 mb-4">
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="fs-5 mb-2">[stats.messages] messages</div>
+        <div>[stats.users] user lines, [stats.user_chars] characters, about [stats.user_avg] each.</div>
+        <div>[stats.assistants] assistant replies, [stats.assistant_chars] characters, about [stats.assistant_avg] each.</div>
+        <div class="mt-2 small text-muted">[stats.own_messages] from this conversation. [stats.inherited_messages] inherited from a parent.</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="fs-5 mb-2">Raw tail</div>
+        <div>[stats.tail_messages] messages stay raw, [stats.tail_assistants] of them assistant replies.</div>
+        <div>[stats.tail_chars] characters, about [stats.tail_tokens] tokens.</div>
+        <div class="mt-2 small text-muted">The tail is sent as written, even when a compact is stored on it.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
+<p class="small text-muted">No new user line. Four characters per token. Folded replies are omitted. A stored record is sent in place of that reply.</p>
+<div class="table-responsive mb-4">
+  <table class="table table-sm align-middle">
+    <thead>
+      <tr><th>Piece</th><th class="text-end">Characters</th><th class="text-end">About tokens</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>System prompt</td><td class="text-end">[stats.prompt_chars]</td><td class="text-end">[stats.prompt_tokens_est]</td></tr>
+      <tr><td>User lines</td><td class="text-end">[stats.sent_user_chars]</td><td class="text-end">[stats.sent_user_tokens]</td></tr>
+      <tr><td>Assistant text still raw</td><td class="text-end">[stats.sent_raw_chars]</td><td class="text-end">[stats.sent_raw_tokens]</td></tr>
+      <tr><td>Stored records</td><td class="text-end">[stats.sent_record_chars]</td><td class="text-end">[stats.sent_record_tokens]</td></tr>
+      <tr><th>Gathered</th><th class="text-end">[stats.gathered_chars]</th><th class="text-end">[stats.gathered_tokens]</th></tr>
+    </tbody>
+  </table>
+</div>
+<p>[stats.skipped_nulls] folded replies are omitted, [stats.skipped_chars] characters of assistant text.</p>
+
+<h2 class="h6 text-uppercase text-muted">Compaction</h2>
+<div class="row g-3 mb-3">
+  <div class="col-6 col-lg-3">
+    <div class="card h-100"><div class="card-body">
+      <div class="text-muted small">Eligible replies</div>
+      <div class="fs-4">[stats.eligible]</div>
+      <div class="small">assistant replies outside the raw tail</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="card h-100"><div class="card-body">
+      <div class="text-muted small">Folded</div>
+      <div class="fs-4">[stats.folded]</div>
+      <div class="small">stored as null, sent as nothing</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="card h-100"><div class="card-body">
+      <div class="text-muted small">Records</div>
+      <div class="fs-4">[stats.records]</div>
+      <div class="small">one JSON object per finished clump</div>
+    </div></div>
+  </div>
+  <div class="col-6 col-lg-3">
+    <div class="card h-100"><div class="card-body">
+      <div class="text-muted small">Still raw</div>
+      <div class="fs-4">[stats.unfinished]</div>
+      <div class="small">[stats.unfinished_chars] characters outside the tail</div>
+    </div></div>
+  </div>
+</div>
+<p>[stats.next_line]</p>
+
+<h2 class="h6 text-uppercase text-muted">Reduction</h2>
+<p>[stats.projection]</p>
+[if-any stats.floor]<p>[stats.floor]</p>[end]
+<p>[stats.observed]</p>
+
+[if-any stats.has_records]
+<h2 class="h6 text-uppercase text-muted mt-4">Finished clumps</h2>
+<div class="table-responsive mb-4">
+  <table class="table table-sm align-middle">
+    <thead>
+      <tr>
+        <th>Record on message</th>
+        <th class="text-end">Replies folded</th>
+        <th class="text-end">Assistant characters</th>
+        <th class="text-end">Record characters</th>
+        <th class="text-end">Record / text</th>
+      </tr>
+    </thead>
+    <tbody>
+[for stats.clumps]
+      <tr>
+        <td>[stats.clumps.record_id]</td>
+        <td class="text-end">[stats.clumps.folded]</td>
+        <td class="text-end">[stats.clumps.original]</td>
+        <td class="text-end">[stats.clumps.record]</td>
+        <td class="text-end">[stats.clumps.percent]</td>
+      </tr>
+[end]
+    </tbody>
+  </table>
+</div>
+[end]
+
+[include "footer.ezt"]

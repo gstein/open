@@ -31,11 +31,8 @@
       <i class="bi bi-pencil"></i>
     </button>
     [if-any needs_compaction]
-    <form method="post" action="/do-compact" class="ms-auto mb-0">
-      <input type="hidden" name="conversation_id" value="[conv.id]">
-      <button class="btn btn-warning btn-sm" type="submit"
-              title="[compact_reason]" aria-label="Compact. [compact_reason]">Compact</button>
-    </form>
+    <a class="btn btn-warning btn-sm ms-auto" href="/c/[conv.id]/compact"
+       title="[compact_reason]" aria-label="Compact. [compact_reason]">Compact</a>
     [end]
     <div class="dropdown[if-any needs_compaction][else] ms-auto[end]">
       <button class="btn btn-outline-secondary btn-sm" type="button"
@@ -45,6 +42,7 @@
       <ul class="dropdown-menu dropdown-menu-end">
         <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-prompt">View prompt</button></li>
         <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-extract">Extract a character</button></li>
+        <li><a class="dropdown-item" href="/c/[conv.id]/compact">Compaction</a></li>
         <li><hr class="dropdown-divider"></li>
         <li>
           <form method="post" action="/do-delete-conversation"

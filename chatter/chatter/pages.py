@@ -170,6 +170,222 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     )
 
 
+# Token estimates on the dashboard. Not a config key. The measured
+# prompt count is the figure the model actually reported.
+CHARS_PER_TOKEN = 4
+
+
+def _n(number):
+    return f"{number:,}"
+
+
+def _tokens(chars):
+    return round(chars / CHARS_PER_TOKEN)
+
+
+def _compact_status(report, limit):
+    """One sentence for the top of the dashboard."""
+    measured = report.measured
+    if limit is None:
+        window = "This model has no working window."
+    elif measured is None:
+        window = "The last reply has no stored prompt count."
+    elif int(measured) > int(limit):
+        window = f"The last reply is {_n(int(measured) - int(limit))} tokens over the working window."
+    elif int(measured) == int(limit):
+        window = "The last reply is at the working window."
+    else:
+        window = f"The last reply is {_n(int(limit) - int(measured))} tokens under the working window."
+    if report.state == "ready":
+        noun = "clump" if report.clumps_remaining == 1 else "clumps"
+        rest = f"{_n(report.clumps_remaining)} full {noun} can run."
+    elif report.state == "short":
+        rest = f"The next clump is short by {_n(report.short_by)} assistant replies."
+    elif report.state == "blocked":
+        rest = "Folded replies have no record, so a pass would stop."
+    elif report.state == "hole":
+        rest = "An earlier reply is still empty while a later one is already stored."
+    else:
+        rest = "Nothing outside the raw tail is waiting."
+    return f"{window} {rest}"
+
+
+def _compact_projection(report):
+    """What a measured ratio would do to the replies that can still be compacted."""
+    if report.records == 0:
+        return (
+            "No stored record yet, so there is no measured ratio. "
+            f"The unfinished assistant replies outside the tail are {_n(report.unfinished_chars)} characters, "
+            f"about {_n(_tokens(report.unfinished_chars))} tokens."
+        )
+    if report.replaced_chars == 0:
+        return "Stored records replaced assistant replies that had no text."
+    percent = 100 * report.record_chars / report.replaced_chars
+    sentence = (
+        f"Stored records are {percent:.1f}% of the assistant text they replaced "
+        f"({_n(report.record_chars)} of {_n(report.replaced_chars)} characters)."
+    )
+    if report.full_chars == 0:
+        return sentence + " No full clump of raw replies is left to estimate."
+    projected = round(report.full_chars * report.record_chars / report.replaced_chars)
+    after = report.gathered_chars - (report.full_chars - projected)
+    verb = "fall" if after < report.gathered_chars else "rise"
+    return (
+        sentence
+        + f" At that ratio, the {_n(report.full_chars)} characters in the remaining full clumps"
+        + f" would become about {_n(projected)} characters."
+        + f" The gathered request would {verb} from about {_n(_tokens(report.gathered_chars))} tokens"
+        + f" to about {_n(_tokens(after))}."
+    )
+
+
+def _compact_observed(report):
+    """Characters of the raw log before the last measured reply, per reported token."""
+    if not report.measured:
+        return "No reply has a stored prompt count, so there is no measured characters-per-token."
+    rate = report.raw_before_measured / int(report.measured)
+    return (
+        f"The prompt and the messages before the last measured reply are {_n(report.raw_before_measured)} characters. "
+        f"That reply measured {_n(int(report.measured))} prompt tokens, {rate:.1f} characters per token. "
+        f"Estimates on this page use {CHARS_PER_TOKEN}."
+    )
+
+
+def _compact_next(report):
+    if report.state == "ready" and report.next_kind == "opening":
+        sentence = (
+            f"The next clump is the opening of {_n(report.next_need)} assistant replies. "
+            f"The record would be stored on message {report.next_record_id}."
+        )
+    elif report.state == "ready":
+        sentence = (
+            f"The next clump is {_n(report.next_need)} assistant replies. "
+            f"The record would be stored on message {report.next_record_id}."
+        )
+    elif report.state == "short":
+        sentence = (
+            f"The next clump needs {_n(report.next_need)} assistant replies. "
+            f"{_n(report.unfinished)} are outside the tail."
+        )
+    elif report.state == "blocked":
+        sentence = "Nulls are stored without a record. A pass will not skip ahead."
+    elif report.state == "hole":
+        sentence = "A stored compact sits inside the next clump. A pass will not skip ahead."
+    else:
+        sentence = "Every assistant reply outside the raw tail already has a compact."
+    if report.stored_after and report.state == "ready":
+        sentence += f" {_n(report.stored_after)} stored replies sit further down and are not in the remaining count."
+    if report.leftover_replies and report.state == "ready":
+        sentence += (
+            f" {_n(report.leftover_replies)} assistant replies remain outside the tail"
+            f" after the full clumps, {_n(report.leftover_chars)} characters, and wait."
+        )
+    return sentence
+
+
+def _compact_floor(report):
+    if report.full_chars == 0:
+        return None
+    floor = report.gathered_chars - report.full_chars
+    return (
+        f"If those remaining full-clump replies contributed nothing, the gathered request would be "
+        f"about {_n(_tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored records would remain."
+    )
+
+
+def _render_compact(conv):
+    cfg = _cfg()
+    report = conv.compaction_report(
+        int(cfg.compaction.raw_messages),
+        int(cfg.compaction.opening_assistants),
+        int(cfg.compaction.clump_assistants),
+    )
+    model_id = report.model_id or str(cfg.models[0].id).strip()
+    model = _model(cfg, model_id)
+    label = model.label if model is not None else model_id
+    limit = model.get("working_tokens") if model is not None else None
+    clumps = []
+    for clump in report.clumps:
+        if clump.original_chars:
+            percent = f"{100 * clump.record_chars / clump.original_chars:.1f}%"
+        else:
+            percent = "n/a"
+        clumps.append(Box(
+            record_id=clump.record_id,
+            folded=clump.folded,
+            original=_n(clump.original_chars),
+            record=_n(clump.record_chars),
+            percent=percent,
+        ))
+    measured = _n(int(report.measured)) if report.measured else "none"
+    window = _n(int(limit)) if limit else "not set"
+    if limit and report.measured:
+        gap = int(report.measured) - int(limit)
+        if gap > 0:
+            headroom = f"{_n(gap)} over"
+        elif gap < 0:
+            headroom = f"{_n(-gap)} under"
+        else:
+            headroom = "at the window"
+    elif not limit:
+        headroom = "no window"
+    else:
+        headroom = "no count"
+    user_avg = report.user_chars // report.users if report.users else 0
+    assistant_avg = report.assistant_chars // report.assistants if report.assistants else 0
+    stats = Box(
+        status=_compact_status(report, limit),
+        model_label=label,
+        model_id=model_id,
+        compressor=str(cfg.compaction.model),
+        raw_messages=_n(int(cfg.compaction.raw_messages)),
+        opening=_n(int(cfg.compaction.opening_assistants)),
+        clump=_n(int(cfg.compaction.clump_assistants)),
+        measured=measured,
+        window=window,
+        headroom=headroom,
+        gathered_tokens=_n(_tokens(report.gathered_chars)),
+        gathered_chars=_n(report.gathered_chars),
+        messages=_n(report.messages),
+        users=_n(report.users),
+        assistants=_n(report.assistants),
+        own_messages=_n(report.own_messages),
+        inherited_messages=_n(report.inherited_messages),
+        prompt_chars=_n(report.prompt_chars),
+        user_chars=_n(report.user_chars),
+        assistant_chars=_n(report.assistant_chars),
+        user_avg=_n(user_avg),
+        assistant_avg=_n(assistant_avg),
+        sent_user_chars=_n(report.sent_user_chars),
+        sent_user_tokens=_n(_tokens(report.sent_user_chars)),
+        sent_raw_chars=_n(report.sent_assistant_raw_chars),
+        sent_raw_tokens=_n(_tokens(report.sent_assistant_raw_chars)),
+        sent_record_chars=_n(report.sent_record_chars),
+        sent_record_tokens=_n(_tokens(report.sent_record_chars)),
+        prompt_tokens_est=_n(_tokens(report.prompt_chars)),
+        skipped_nulls=_n(report.skipped_nulls),
+        skipped_chars=_n(report.skipped_chars),
+        tail_messages=_n(report.tail_messages),
+        tail_chars=_n(report.tail_chars),
+        tail_tokens=_n(_tokens(report.tail_chars)),
+        tail_assistants=_n(report.tail_assistants),
+        eligible=_n(report.eligible),
+        folded=_n(report.folded),
+        records=_n(report.records),
+        unfinished=_n(report.unfinished),
+        unfinished_chars=_n(report.unfinished_chars),
+        clumps_remaining=_n(report.clumps_remaining),
+        next_line=_compact_next(report),
+        projection=_compact_projection(report),
+        observed=_compact_observed(report),
+        floor=_compact_floor(report),
+        has_records=ezt.boolean(report.clumps),
+        clumps=clumps,
+    )
+    page = _page(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
+    return _render("compact.ezt", page)
+
+
 def _render_conversation(conv, *, extraction=None, notice=None):
     cfg = _cfg()
     messages = []
@@ -227,6 +443,13 @@ def register(app: quart.Quart):
         if conv is None:
             return "No such conversation", 404
         return _render_conversation(conv)
+
+    @app.get("/c/<int:conversation_id>/compact")
+    async def compact_dashboard(conversation_id: int):
+        conv = Conversation.load(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        return _render_compact(conv)
 
     @app.post("/do-create-conversation")
     async def do_create_conversation():
