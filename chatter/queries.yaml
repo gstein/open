@@ -5,6 +5,7 @@ chatter:
     INSERT INTO conversations
       (title, prompt_name, prompt_text, created_at, parent_id, fork_message_id)
     VALUES (?, ?, ?, ?, ?, ?)
+    RETURNING id
   c_rename_conversation: UPDATE conversations SET title = ? WHERE id = ?
   c_delete_conversation: DELETE FROM conversations WHERE id = ?
   q_conversation: SELECT * FROM conversations WHERE id = ?

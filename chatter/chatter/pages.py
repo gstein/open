@@ -15,6 +15,7 @@ from box import Box
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import prompts
+from chatter.conversation import Conversation
 
 _LOGGER = logging.getLogger(__name__)
 THIS_DIR = pathlib.Path(__file__).resolve().parent
@@ -138,35 +139,12 @@ def _view(row):
     )
 
 
-def _resolved_newest_first(conv):
-    """Yield included messages, latest first.
-
-    Start on this conversation and step backward through its own rows.
-    When those run out, cross to the parent and keep only rows at or
-    before this fork's cut. A missing cut means the parent chain is empty.
-    The next cross uses the parent's own cut, so a tail that fork already
-    left out stays left out.
-    """
-    cut = None
-    while conv is not None:
-        if cut is None:
-            dbmod.db().q_messages_desc.perform(conv.id)
-            yield from dbmod.db().q_messages_desc.fetchall()
-        else:
-            dbmod.db().q_messages_through.perform(conv.id, cut)
-            yield from dbmod.db().q_messages_through.fetchall()
-        if not conv.parent_id or conv.fork_message_id is None:
-            return
-        cut = conv.fork_message_id
-        conv = dbmod.db().q_conversation.first_row(conv.parent_id)
-
-
 def _render_conversation(conv, *, extraction=None, notice=None):
     cfg = _cfg()
     # Newest first. appendleft restores the order the page shows.
     messages = deque()
     selected = None
-    for row in _resolved_newest_first(conv):
+    for row in conv.messages():
         if selected is None and row.role == "assistant" and row.model:
             selected = row.model
         messages.appendleft(_view(row))
@@ -210,7 +188,7 @@ def register(app: quart.Quart):
 
     @app.get("/c/<int:conversation_id>")
     async def conversation(conversation_id: int):
-        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        conv = Conversation.load(conversation_id)
         if conv is None:
             return "No such conversation", 404
         return _render_conversation(conv)
@@ -224,17 +202,9 @@ def register(app: quart.Quart):
             await quart.flash(f"Unknown system prompt: {name}", "danger")
             return _see_other("/")
         title = (form.get("title") or "").strip() or DEFAULT_TITLE
-        dbmod.db().c_insert_conversation.perform(
-            title[:200],
-            prompt.title,
-            prompt.text,
-            dbmod.now_local(),
-            None,
-            None,
-        )
-        row = dbmod.db().q_last_id.first_row()
-        _LOGGER.info(f"Created conversation={row.id} prompt={name}")
-        return _see_other(f"/c/{row.id}")
+        created = Conversation.create(title, prompt.title, prompt.text)
+        _LOGGER.info(f"Created conversation={created.id} prompt={name}")
+        return _see_other(f"/c/{created.id}")
 
     @app.post("/do-rename-conversation")
     async def do_rename_conversation():
@@ -244,8 +214,7 @@ def register(app: quart.Quart):
         if not title:
             await quart.flash("A conversation needs a title.", "danger")
             return _see_other(f"/c/{conversation_id}")
-        conv = dbmod.db().q_conversation.first_row(conversation_id)
-        if conv is None:
+        if Conversation.load(conversation_id) is None:
             return "No such conversation", 404
         dbmod.db().c_rename_conversation.perform(title[:200], conversation_id)
         _LOGGER.info(f"Renamed conversation={conversation_id}")
@@ -268,7 +237,7 @@ def register(app: quart.Quart):
         form = await quart.request.form
         cfg = _cfg()
         conversation_id = int(form.get("conversation_id") or 0)
-        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        conv = Conversation.load(conversation_id)
         if conv is None:
             return "No such conversation", 404
         back = f"/c/{conversation_id}"
@@ -284,7 +253,7 @@ def register(app: quart.Quart):
         # Walk before the insert, or the new row would be sent twice.
         history = deque()
         seen_own_user = False
-        for row in _resolved_newest_first(conv):
+        for row in conv.messages():
             if row.conversation_id == conversation_id and row.role == "user":
                 seen_own_user = True
             history.appendleft(row)
@@ -323,7 +292,7 @@ def register(app: quart.Quart):
     async def do_extract():
         form = await quart.request.form
         conversation_id = int(form.get("conversation_id") or 0)
-        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        conv = Conversation.load(conversation_id)
         if conv is None:
             return "No such conversation", 404
         name = (form.get("character") or "").strip()
@@ -334,7 +303,7 @@ def register(app: quart.Quart):
         except prompts.OperatorPromptError as e:
             return _render_conversation(conv, notice=str(e))
         rows = deque()
-        for row in _resolved_newest_first(conv):
+        for row in conv.messages():
             rows.appendleft(row)
         material = _extraction_material(name, conv.prompt_text, rows)
         messages = [
@@ -364,7 +333,7 @@ def register(app: quart.Quart):
     async def do_fork_prompt():
         form = await quart.request.form
         conversation_id = int(form.get("conversation_id") or 0)
-        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        conv = Conversation.load(conversation_id)
         if conv is None:
             return "No such conversation", 404
         back = f"/c/{conversation_id}"
@@ -373,30 +342,17 @@ def register(app: quart.Quart):
         if prompt is None:
             await quart.flash(f"Unknown system prompt: {name}", "danger")
             return _see_other(back)
-        # First row of the reverse walk is the last included message.
-        cut = None
-        for row in _resolved_newest_first(conv):
-            cut = row.id
-            break
-        title = f"{conv.title} · {prompt.title}"[:200]
-        dbmod.db().c_insert_conversation.perform(
-            title,
-            prompt.title,
-            prompt.text,
-            dbmod.now_local(),
-            conversation_id,
-            cut,
-        )
-        row = dbmod.db().q_last_id.first_row()
-        _LOGGER.info(f"Fork conversation={conversation_id} child={row.id} cut={cut} prompt={name}")
-        return _see_other(f"/c/{row.id}")
+        cut = conv.last_id()
+        child = conv.fork(f"{conv.title} · {prompt.title}", prompt.title, prompt.text, cut)
+        _LOGGER.info(f"Fork conversation={conversation_id} child={child.id} cut={cut} prompt={name}")
+        return _see_other(f"/c/{child.id}")
 
     @app.post("/do-regenerate")
     async def do_regenerate():
         form = await quart.request.form
         cfg = _cfg()
         conversation_id = int(form.get("conversation_id") or 0)
-        conv = dbmod.db().q_conversation.first_row(conversation_id)
+        conv = Conversation.load(conversation_id)
         if conv is None:
             return "No such conversation", 404
         back = f"/c/{conversation_id}"
@@ -406,20 +362,11 @@ def register(app: quart.Quart):
             await quart.flash(f"Unknown model: {model_id}", "danger")
             return _see_other(back)
 
-        # Newest-first. Drop the chosen reply and anything after it.
-        # What remains ends at the user message that produced that reply.
-        seen = False
-        kept = deque()
-        for row in _resolved_newest_first(conv):
-            if not seen:
-                if row.id == message_id and row.role == "assistant":
-                    seen = True
-                continue
-            kept.appendleft(row)
-        if not seen or not kept or kept[-1].role != "user":
+        found = conv.before_reply(message_id)
+        if found is None:
             await quart.flash("That reply is not in this conversation.", "danger")
             return _see_other(back)
-        user_row = kept.pop()
+        user_row, kept = found
         messages = openrouter.build_messages(conv.prompt_text, kept, user_row.content)
         title = f"{conv.title} · regen"[:200]
 
@@ -434,15 +381,7 @@ def register(app: quart.Quart):
             f"cut={user_row.id} model={model_id} history={len(kept)}"
         )
         try:
-            dbmod.db().c_insert_conversation.perform(
-                title,
-                conv.prompt_name,
-                conv.prompt_text,
-                dbmod.now_local(),
-                conversation_id,
-                user_row.id,
-            )
-            child = dbmod.db().q_last_id.first_row()
+            child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
             transport = getattr(quart.current_app, "http_transport", None)
             result = await openrouter.complete(cfg, model_id, messages, transport=transport)
             dbmod.db().c_insert_message.perform(
