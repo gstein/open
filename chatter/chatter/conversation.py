@@ -88,6 +88,18 @@ class Conversation:
         user_row = prior.pop()
         return user_row, prior
 
+    def build_messages(self, history, user_text):
+        """System message, then the turns it was given, then the new user text.
+
+        The system message is this conversation's stored prompt. Nothing else
+        is added to it.
+        """
+        messages = [{"role": "system", "content": self.prompt_text}]
+        for row in history:
+            messages.append({"role": row.role, "content": row.content})
+        messages.append({"role": "user", "content": user_text})
+        return messages
+
     def fork(self, title, prompt_name, prompt_text, cut):
         """A child conversation. Messages stay where they were written."""
         return Conversation.create(title, prompt_name, prompt_text, self.id, cut)

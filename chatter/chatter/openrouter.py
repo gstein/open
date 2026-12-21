@@ -20,24 +20,11 @@ class OpenRouterError(Exception):
     """The provider answered, but not with assistant text."""
 
 
-def build_messages(prompt_text: str, history: list, user_text: str) -> list[dict]:
-    """System message, then this conversation's own turns, then the new user text.
-
-    prompt_text is the snapshot stored on the conversation. Nothing else is
-    added to the system message.
-    """
-    messages = [{"role": "system", "content": prompt_text}]
-    for row in history:
-        messages.append({"role": row.role, "content": row.content})
-    messages.append({"role": "user", "content": user_text})
-    return messages
-
-
 async def complete(cfg, model: str, messages: list[dict], *, transport=None) -> Box:
     """POST messages to OpenRouter. Returns Box(text, model).
 
     transport is an httpx transport. Tests pass a MockTransport. Left None,
-    httpx opens the network.
+    httpx opens the network. HTTP failures are raised as OpenRouterError.
     """
     key = str(cfg.openrouter.api_key).strip()
     if not key or key.startswith("sk-or-..."):
@@ -50,10 +37,17 @@ async def complete(cfg, model: str, messages: list[dict], *, transport=None) -> 
     }
     body = {"model": model, "messages": messages}
     _LOGGER.info(f"OpenRouter model={model} messages={len(messages)}")
-    async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=30.0), transport=transport) as client:
-        response = await client.post(CHAT_URL, headers=headers, json=body)
-        response.raise_for_status()
-        data = response.json()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(240.0, connect=30.0), transport=transport) as client:
+            response = await client.post(CHAT_URL, headers=headers, json=body)
+            response.raise_for_status()
+            data = response.json()
+    except httpx.HTTPStatusError as e:
+        detail = e.response.text[:300] if e.response is not None else str(e)
+        status = e.response.status_code if e.response is not None else "unknown"
+        raise OpenRouterError(f"OpenRouter returned HTTP {status}: {detail}") from e
+    except httpx.HTTPError as e:
+        raise OpenRouterError(f"OpenRouter request failed: {e}") from e
     if "choices" not in data:
         raise OpenRouterError(f"OpenRouter returned no choices: {data.get('error') or data}")
     content = data["choices"][0]["message"]["content"]

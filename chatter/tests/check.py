@@ -29,6 +29,7 @@ from box import Box
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
+from chatter.conversation import Conversation
 from chatter import prompts
 
 
@@ -78,7 +79,8 @@ def test_load_prompts():
 
 def test_messages_are_the_conversation():
     history = [Box(role="user", content="hi"), Box(role="assistant", content="hello")]
-    messages = openrouter.build_messages("Be helpful.", history, "next")
+    conv = Conversation(Box(prompt_text="Be helpful."))
+    messages = conv.build_messages(history, "next")
     assert messages == [
         {"role": "system", "content": "Be helpful."},
         {"role": "user", "content": "hi"},

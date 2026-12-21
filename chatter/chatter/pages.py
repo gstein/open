@@ -8,7 +8,6 @@ import pathlib
 from collections import deque
 
 import ezt
-import httpx
 import quart
 from box import Box
 
@@ -257,7 +256,7 @@ def register(app: quart.Quart):
             if row.conversation_id == conversation_id and row.role == "user":
                 seen_own_user = True
             history.appendleft(row)
-        messages = openrouter.build_messages(conv.prompt_text, history, user_text)
+        messages = conv.build_messages(history, user_text)
         _LOGGER.info(f"Send conversation={conversation_id} model={model_id} history={len(history)}")
         when = dbmod.now_local()
         dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when, None)
@@ -273,14 +272,6 @@ def register(app: quart.Quart):
             return _see_other(f"{back}?at={user_row.id}")
         except openrouter.OpenRouterError as e:
             await quart.flash(str(e), "danger")
-            return _see_other(f"{back}?at={user_row.id}")
-        except httpx.HTTPStatusError as e:
-            detail = e.response.text[:300] if e.response is not None else str(e)
-            status = e.response.status_code if e.response is not None else "unknown"
-            await quart.flash(f"OpenRouter returned HTTP {status}: {detail}", "danger")
-            return _see_other(f"{back}?at={user_row.id}")
-        except httpx.HTTPError as e:
-            await quart.flash(f"OpenRouter request failed: {e}", "danger")
             return _see_other(f"{back}?at={user_row.id}")
 
         dbmod.db().c_insert_message.perform(
@@ -321,12 +312,6 @@ def register(app: quart.Quart):
             return _render_conversation(conv, notice=str(e))
         except openrouter.OpenRouterError as e:
             return _render_conversation(conv, notice=str(e))
-        except httpx.HTTPStatusError as e:
-            detail = e.response.text[:300] if e.response is not None else str(e)
-            status = e.response.status_code if e.response is not None else "unknown"
-            return _render_conversation(conv, notice=f"OpenRouter returned HTTP {status}: {detail}")
-        except httpx.HTTPError as e:
-            return _render_conversation(conv, notice=f"OpenRouter request failed: {e}")
         return _render_conversation(conv, extraction=Box(name=name, text=result.text))
 
     @app.post("/do-fork-prompt")
@@ -367,7 +352,7 @@ def register(app: quart.Quart):
             await quart.flash("That reply is not in this conversation.", "danger")
             return _see_other(back)
         user_row, kept = found
-        messages = openrouter.build_messages(conv.prompt_text, kept, user_row.content)
+        messages = conv.build_messages(kept, user_row.content)
         title = f"{conv.title} · regen"[:200]
 
         # The new conversation and its reply commit together. A failed call
@@ -391,12 +376,6 @@ def register(app: quart.Quart):
             err = str(e)
         except openrouter.OpenRouterError as e:
             err = str(e)
-        except httpx.HTTPStatusError as e:
-            detail = e.response.text[:300] if e.response is not None else str(e)
-            status = e.response.status_code if e.response is not None else "unknown"
-            err = f"OpenRouter returned HTTP {status}: {detail}"
-        except httpx.HTTPError as e:
-            err = f"OpenRouter request failed: {e}"
         except Exception:
             err = "failed"
             raise
