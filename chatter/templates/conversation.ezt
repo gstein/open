@@ -30,7 +30,13 @@
             aria-controls="tool-rename" aria-label="Rename" title="Rename">
       <i class="bi bi-pencil"></i>
     </button>
-    <div class="dropdown ms-auto">
+    [if-any needs_compaction]
+    <form method="post" action="/do-compact" class="ms-auto mb-0">
+      <input type="hidden" name="conversation_id" value="[conv.id]">
+      <button class="btn btn-warning btn-sm" type="submit">Compact</button>
+    </form>
+    [end]
+    <div class="dropdown[if-any needs_compaction][else] ms-auto[end]">
       <button class="btn btn-outline-secondary btn-sm" type="button"
               data-bs-toggle="dropdown" aria-expanded="false" aria-label="Conversation menu">
         <i class="bi bi-three-dots"></i>

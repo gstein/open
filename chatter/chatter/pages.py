@@ -145,13 +145,36 @@ def _view(row):
     )
 
 
+def _needs_compaction(conv, cfg, model_id, prompt_tokens):
+    """True when the header should offer compaction.
+
+    The selected chat model has a working_tokens limit, the latest
+    assistant prompt count has reached it, and a full clump is waiting
+    outside the raw tail.
+    """
+    model = _model(cfg, model_id)
+    if model is None or prompt_tokens is None:
+        return False
+    limit = model.get("working_tokens")
+    if not limit or int(prompt_tokens) < int(limit):
+        return False
+    return conv.next_clump(
+        int(cfg.compaction.raw_messages),
+        int(cfg.compaction.opening_assistants),
+        int(cfg.compaction.clump_assistants),
+    ) is not None
+
+
 def _render_conversation(conv, *, extraction=None, notice=None):
     cfg = _cfg()
     messages = []
     selected = None
+    latest_tokens = None
     for row in conv.display_messages():
-        if row.role == "assistant" and row.model:
-            selected = row.model
+        if row.role == "assistant":
+            if row.model:
+                selected = row.model
+            latest_tokens = row.prompt_tokens
         messages.append(_view(row))
     selected = selected or str(cfg.models[0].id).strip()
     earlier = []
@@ -174,6 +197,9 @@ def _render_conversation(conv, *, extraction=None, notice=None):
         extraction=extraction,
         notice=notice,
         prompts=prompts.load_prompts(_prompts_dir()),
+        needs_compaction=ezt.boolean(
+            _needs_compaction(conv, cfg, selected, latest_tokens)
+        ),
     )
     return _render("conversation.ezt", page)
 

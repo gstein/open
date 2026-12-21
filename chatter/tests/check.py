@@ -83,9 +83,9 @@ def test_load_prompts():
             raise AssertionError("duplicate title should fail")
 
 
-def _insert(conversation_id, role, content, model=None):
+def _insert(conversation_id, role, content, model=None, prompt_tokens=None):
     dbmod.db().c_insert_message.perform(
-        conversation_id, role, content, model, dbmod.now_local(), None,
+        conversation_id, role, content, model, dbmod.now_local(), prompt_tokens,
     )
     return dbmod.db().q_last_id.first_row().id
 
@@ -319,6 +319,7 @@ async def test_flow():
             assert 'id="sending"' in empty_html
             assert "spinner-border" in empty_html
             assert "list-group" not in empty_html
+            assert "/do-compact" not in empty_html
 
             # Editing the file after creation must not change the stored copy.
             helpful.write_text("---\ntitle: Helpful\n---\n\nREWRITTEN PROMPT THAT MUST NOT BE SENT\n")
@@ -340,6 +341,7 @@ async def test_flow():
             assert 'title="Prompt tokens: 42"' in page
             assert "REWRITTEN" not in page
             assert "Be helpful." in page
+            assert "/do-compact" not in page
 
             assert capture.body["model"] == "openai/gpt-4o-mini"
             assert "temperature" not in capture.body
@@ -537,6 +539,63 @@ async def test_json_object():
     assert "temperature" not in seen[1]
 
 
+def _measured_log(assistants_outside, prompt_tokens):
+    """assistants_outside pairs, then a raw tail of 30. The last reply holds the count."""
+    conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+    model = "openai/gpt-4o-mini"
+    reply_ids = []
+    for i in range(assistants_outside):
+        _insert(conv.id, "user", f"u{i}")
+        reply_ids.append(_insert(conv.id, "assistant", f"a{i}", model))
+    for i in range(29):
+        if i % 2 == 0:
+            _insert(conv.id, "user", f"t{i}")
+        else:
+            _insert(conv.id, "assistant", f"t{i}", model)
+    _insert(conv.id, "assistant", "last", model, prompt_tokens)
+    return conv, reply_ids
+
+
+async def test_compaction_button():
+    """The header button appears only when a clump is waiting at the window."""
+    with tempfile.TemporaryDirectory() as tmp:
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        app = make_app(
+            Path(tmp) / "chats.db",
+            httpx.MockTransport(lambda request: httpx.Response(500)),
+            prompts_dir,
+        )
+        app.cfg.models[0].working_tokens = 40
+
+        async def page(conversation_id):
+            response = await client.get(f"/c/{conversation_id}")
+            assert response.status_code == 200
+            return await response.get_data(as_text=True)
+
+        async with app.test_client() as client:
+            low, _ = _measured_log(10, 39)
+            assert "/do-compact" not in await page(low.id)
+
+            ready, _ = _measured_log(10, 40)
+            shown = await page(ready.id)
+            assert 'action="/do-compact"' in shown
+            assert ">Compact</button>" in shown
+
+            short, _ = _measured_log(9, 40)
+            assert "/do-compact" not in await page(short.id)
+
+            done, reply_ids = _measured_log(10, 40)
+            for reply_id in reply_ids[:-1]:
+                dbmod.db().c_set_compact.perform("null", reply_id)
+            dbmod.db().c_set_compact.perform("OBJECT", reply_ids[-1])
+            assert "/do-compact" not in await page(done.id)
+
+            app.cfg.models[0].working_tokens = None
+            assert "/do-compact" not in await page(ready.id)
+
+
 def main():
     test_validate()
     test_load_prompts()
@@ -544,6 +603,7 @@ def main():
     test_clumps()
     asyncio.run(test_json_object())
     asyncio.run(test_flow())
+    asyncio.run(test_compaction_button())
     print("ok")
 
 
