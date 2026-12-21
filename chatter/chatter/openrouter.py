@@ -21,10 +21,12 @@ class OpenRouterError(Exception):
 
 
 async def complete(cfg, model: str, messages: list[dict], *, transport=None) -> Box:
-    """POST messages to OpenRouter. Returns Box(text, model).
+    """POST messages to OpenRouter. Returns Box(text, model, prompt_tokens).
 
-    transport is an httpx transport. Tests pass a MockTransport. Left None,
-    httpx opens the network. HTTP failures are raised as OpenRouterError.
+    prompt_tokens is the usage count from this response, or None when the
+    response has none. transport is an httpx transport. Tests pass a
+    MockTransport. Left None, httpx opens the network. HTTP failures are
+    raised as OpenRouterError.
     """
     key = str(cfg.openrouter.api_key).strip()
     if not key or key.startswith("sk-or-..."):
@@ -54,4 +56,9 @@ async def complete(cfg, model: str, messages: list[dict], *, transport=None) -> 
     if not isinstance(content, str):
         raise OpenRouterError("OpenRouter returned no text")
     real_model = data.get("model") or model
-    return Box(text=content, model=real_model)
+    usage = data.get("usage") or {}
+    prompt_tokens = usage.get("prompt_tokens")
+    if prompt_tokens is not None:
+        prompt_tokens = int(prompt_tokens)
+    _LOGGER.info(f"OpenRouter model={real_model} prompt_tokens={prompt_tokens}")
+    return Box(text=content, model=real_model, prompt_tokens=prompt_tokens)

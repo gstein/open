@@ -50,6 +50,10 @@ def validate_cfg(cfg):
         raise SystemExit("config.yaml extraction_model is required")
     if int(cfg.compaction.raw_messages) < 0:
         raise SystemExit("config.yaml compaction.raw_messages must be zero or more")
+    if int(cfg.compaction.opening_assistants) < 1:
+        raise SystemExit("config.yaml compaction.opening_assistants must be at least 1")
+    if int(cfg.compaction.clump_assistants) < 1:
+        raise SystemExit("config.yaml compaction.clump_assistants must be at least 1")
 
 
 def _see_other(path: str):
@@ -135,6 +139,7 @@ def _view(row):
         content=row.content,
         created_at=row.created_at,
         model=row.model,
+        prompt_tokens=row.prompt_tokens,
         who="You" if is_user else "Assistant",
         is_user=ezt.boolean(is_user),
     )
@@ -277,7 +282,8 @@ def register(app: quart.Quart):
             return _see_other(f"{back}?at={user_row.id}")
 
         dbmod.db().c_insert_message.perform(
-            conversation_id, "assistant", result.text, model_id, dbmod.now_local(), None,
+            conversation_id, "assistant", result.text, model_id, dbmod.now_local(),
+            result.prompt_tokens,
         )
         return _see_other(f"{back}?at={user_row.id}")
 
@@ -374,7 +380,8 @@ def register(app: quart.Quart):
             transport = getattr(quart.current_app, "http_transport", None)
             result = await openrouter.complete(cfg, model_id, messages, transport=transport)
             dbmod.db().c_insert_message.perform(
-                child.id, "assistant", result.text, model_id, dbmod.now_local(), None,
+                child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                result.prompt_tokens,
             )
         except openrouter.MissingKey as e:
             err = str(e)

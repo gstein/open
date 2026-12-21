@@ -35,9 +35,12 @@ extraction_model: "openai/gpt-4o-mini"
 # Compacting old assistant replies. The operator starts a pass. Send does not.
 # The prompt is prompts/_compress.md and is not named here.
 compaction:
-  # Assistant replies left raw at the end of a pass.
+  # Messages left raw at the end of a pass. Older assistant replies are compacted.
   raw_messages: 30
-  # Raw exchanges sent with the first compact, when no previous record exists.
-  initial_replies: 10
-  # OpenRouter id, chosen because it follows a response schema. Not a chat model.
-  model: "x-ai/grok-4"
+  # Assistant replies in the first compaction call. The record is stored on
+  # the last. The earlier ones store JSON null.
+  opening_assistants: 10
+  # Assistant replies in each compaction call after the opening.
+  clump_assistants: 5
+  # Alias. Redirects to the current Grok, which accepts a response schema.
+  model: "~x-ai/grok-latest"

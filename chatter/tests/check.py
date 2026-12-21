@@ -30,7 +30,7 @@ from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
 from chatter import prompts
-from chatter.conversation import Conversation, _prior_exchanges
+from chatter.conversation import Conversation
 
 
 def cfg():
@@ -44,7 +44,12 @@ def cfg():
             title="chatter",
         ),
         extraction_model="openai/gpt-4o-mini",
-        compaction=dict(raw_messages=30, initial_replies=10, model="x-ai/grok-4"),
+        compaction=dict(
+            raw_messages=30,
+            opening_assistants=10,
+            clump_assistants=5,
+            model="~x-ai/grok-latest",
+        ),
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
             dict(id="openai/gpt-4o", label="GPT-4o"),
@@ -133,16 +138,15 @@ def test_collectors():
         else:
             raise AssertionError("missing omit_from should fail")
 
-        target = conv.next_compaction(2, 10)
+        target = conv.next_compaction(2)
         assert target.target_id == ids[3]
         assert target.previous_record == "RECORD1"
-        assert target.prior_replies == []
         assert target.user_line == "u2"
         assert target.target_reply == "a2"
         assert target.next_user_line == "u3"
 
         dbmod.db().c_set_compact.perform("RECORD2", ids[3])
-        assert conv.next_compaction(2, 10) is None
+        assert conv.next_compaction(2) is None
 
         child = conv.fork("Child", "Terse", "Be brief.", ids[1])
         _insert(child.id, "user", "on child")
@@ -159,25 +163,12 @@ def test_collectors():
         _insert(first.id, "user", "u1")
         first_reply = _insert(first.id, "assistant", "a1", "m")
         _insert(first.id, "user", "u2")
-        opening = first.next_compaction(0, 10)
+        opening = first.next_compaction(0)
         assert opening.target_id == first_reply
         assert opening.previous_record is None
-        assert opening.prior_replies == []
         assert opening.user_line == "u1"
         assert opening.target_reply == "a1"
         assert opening.next_user_line == "u2"
-
-    rows = [
-        Box(role="user", content="u1"),
-        Box(role="assistant", content="a1"),
-        Box(role="user", content="u2"),
-        Box(role="assistant", content="a2"),
-        Box(role="user", content="u3"),
-    ]
-    one = _prior_exchanges(rows, 4, 1)
-    assert [(row.role, row.content) for row in one] == [("user", "u2"), ("assistant", "a2")]
-    window = _prior_exchanges(rows, 4, 10)
-    assert [row.content for row in window] == ["u1", "a1", "u2", "a2"]
 
 
 class Capture:
@@ -195,6 +186,7 @@ class Capture:
         return httpx.Response(200, json={
             "model": self.body["model"],
             "choices": [{"message": {"role": "assistant", "content": reply}}],
+            "usage": {"prompt_tokens": 42, "completion_tokens": 7},
         })
 
 
@@ -263,6 +255,8 @@ async def test_flow():
             assert "hello back" in page
             assert "bi-clipboard" in page
             assert "copy-btn" in page
+            assert "bi-info-circle" in page
+            assert 'title="Prompt tokens: 42"' in page
             assert "REWRITTEN" not in page
             assert "Be helpful." in page
 

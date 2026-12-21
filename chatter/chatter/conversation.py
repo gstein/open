@@ -21,30 +21,6 @@ def _completion_text(row):
     return row.content
 
 
-def _prior_exchanges(rows, stop_index, count):
-    """Up to count user-then-assistant exchanges immediately before stop_index.
-
-    Oldest first. Each entry is a Box with role and content, taken from
-    content. count is a number of exchanges, not a number of messages.
-    """
-    chosen = []
-    i = stop_index - 1
-    while i >= 1 and len(chosen) < count:
-        reply = rows[i]
-        earlier = rows[i - 1]
-        if reply.role == "assistant" and earlier.role == "user":
-            chosen.append((earlier, reply))
-            i -= 2
-            continue
-        i -= 1
-    chosen.reverse()
-    out = []
-    for earlier, reply in chosen:
-        out.append(Box(role="user", content=earlier.content))
-        out.append(Box(role="assistant", content=reply.content))
-    return out
-
-
 class Conversation:
     """This conversation as the caller sees it.
 
@@ -170,13 +146,13 @@ class Conversation:
         messages.append({"role": "user", "content": user_text})
         return messages
 
-    def next_compaction(self, raw_tail, initial_replies):
-        """The next assistant reply to compact, or None.
+    def next_compaction(self, raw_tail):
+        """The next assistant reply outside the raw tail with an empty compact, or None.
 
-        The target is the oldest assistant reply outside the raw tail whose
-        compact is empty. previous_record is the compact on the previous
-        assistant reply. prior_replies is the raw exchanges before that
-        reply's user line, and only when previous_record is empty. This
+        A stored value, including JSON null on a clump member, means that
+        reply is done. The pass clumps replies: the first call covers
+        opening_assistants, and each later call covers clump_assistants.
+        The record is written on the last reply of the clump. This method
         does not call a model and does not write the column.
         """
         rows = list(self._rows_oldest_first())
@@ -206,13 +182,10 @@ class Conversation:
                 next_user_line = row.content
                 break
         # Index 0 is a real row. None is the missing user line.
-        stop = user_index if user_index is not None else target_index
-        prior = [] if previous_record else _prior_exchanges(rows, stop, initial_replies)
         user_line = rows[user_index].content if user_index is not None else None
         return Box(
             target_id=target.id,
             previous_record=previous_record,
-            prior_replies=prior,
             user_line=user_line,
             target_reply=target.content,
             next_user_line=next_user_line,
