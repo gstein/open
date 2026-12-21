@@ -19,11 +19,25 @@ openrouter:
   title: "chatter"
 
 # Offered in the send-form dropdown. id is the OpenRouter model slug.
+# working_tokens is that model's own limit, where the log starts to smear.
+# It is not a fraction of the published maximum. Omit it until you have a number.
+# deepseek/deepseek-v4.1-flash-1017 starts at 60000.
 models:
   - id: "openai/gpt-4o-mini"
     label: "GPT-4o mini"
   - id: "openai/gpt-4o-2024-11-20"
     label: "GPT-4o"
+    # working_tokens: 60000
 
 # OpenRouter model id for character-sheet extraction. Not shown in the chat dropdown.
 extraction_model: "openai/gpt-4o-mini"
+
+# Compacting old assistant replies. The operator starts a pass. Send does not.
+# The prompt is prompts/_compress.md and is not named here.
+compaction:
+  # Assistant replies left raw at the end of a pass.
+  raw_messages: 30
+  # Raw exchanges sent with the first compact, when no previous record exists.
+  initial_replies: 10
+  # OpenRouter id, chosen because it follows a response schema. Not a chat model.
+  model: "x-ai/grok-4"
