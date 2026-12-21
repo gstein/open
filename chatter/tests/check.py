@@ -29,8 +29,8 @@ from box import Box
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
-from chatter.conversation import Conversation
 from chatter import prompts
+from chatter.conversation import Conversation, _prior_exchanges
 
 
 def cfg():
@@ -44,6 +44,7 @@ def cfg():
             title="chatter",
         ),
         extraction_model="openai/gpt-4o-mini",
+        compaction=dict(raw_messages=30, initial_replies=10, model="x-ai/grok-4"),
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
             dict(id="openai/gpt-4o", label="GPT-4o"),
@@ -77,16 +78,106 @@ def test_load_prompts():
             raise AssertionError("duplicate title should fail")
 
 
-def test_messages_are_the_conversation():
-    history = [Box(role="user", content="hi"), Box(role="assistant", content="hello")]
-    conv = Conversation(Box(prompt_text="Be helpful."))
-    messages = conv.build_messages(history, "next")
-    assert messages == [
-        {"role": "system", "content": "Be helpful."},
-        {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "hello"},
-        {"role": "user", "content": "next"},
+def _insert(conversation_id, role, content, model=None):
+    dbmod.db().c_insert_message.perform(
+        conversation_id, role, content, model, dbmod.now_local(), None,
+    )
+    return dbmod.db().q_last_id.first_row().id
+
+
+def test_collectors():
+    """Display stays raw. Completion uses a compact only outside the tail."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dbmod.open_db(Path(tmp) / "chats.db")
+        conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+        ids = [
+            _insert(conv.id, "user", "u1"),
+            _insert(conv.id, "assistant", "a1", "m"),
+            _insert(conv.id, "user", "u2"),
+            _insert(conv.id, "assistant", "a2", "m"),
+            _insert(conv.id, "user", "u3"),
+            _insert(conv.id, "assistant", "a3", "m"),
+        ]
+        dbmod.db().c_set_compact.perform("RECORD1", ids[1])
+        dbmod.db().c_set_compact.perform("RECORD3", ids[5])
+
+        shown = list(conv.display_messages())
+        assert [row.content for row in shown] == ["u1", "a1", "u2", "a2", "u3", "a3"]
+        assert shown[1].compact == "RECORD1"
+
+        sent = conv.completion_messages("u4", raw_tail=2)
+        assert sent == [
+            {"role": "system", "content": "Be helpful."},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "RECORD1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "u3"},
+            {"role": "assistant", "content": "a3"},
+            {"role": "user", "content": "u4"},
+        ]
+
+        edited = conv.completion_messages("edited", omit_from=ids[4], raw_tail=2)
+        assert edited == [
+            {"role": "system", "content": "Be helpful."},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "RECORD1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "edited"},
+        ]
+        try:
+            conv.completion_messages("nope", omit_from=999)
+        except ValueError as e:
+            assert "not in this conversation" in str(e)
+        else:
+            raise AssertionError("missing omit_from should fail")
+
+        target = conv.next_compaction(2, 10)
+        assert target.target_id == ids[3]
+        assert target.previous_record == "RECORD1"
+        assert target.prior_replies == []
+        assert target.user_line == "u2"
+        assert target.target_reply == "a2"
+        assert target.next_user_line == "u3"
+
+        dbmod.db().c_set_compact.perform("RECORD2", ids[3])
+        assert conv.next_compaction(2, 10) is None
+
+        child = conv.fork("Child", "Terse", "Be brief.", ids[1])
+        _insert(child.id, "user", "on child")
+        assert [row.content for row in child.display_messages()] == ["u1", "a1", "on child"]
+        assert child.completion_messages("next", raw_tail=1) == [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "RECORD1"},
+            {"role": "user", "content": "on child"},
+            {"role": "user", "content": "next"},
+        ]
+
+        first = Conversation.create("Bare", "Helpful", "Be helpful.")
+        _insert(first.id, "user", "u1")
+        first_reply = _insert(first.id, "assistant", "a1", "m")
+        _insert(first.id, "user", "u2")
+        opening = first.next_compaction(0, 10)
+        assert opening.target_id == first_reply
+        assert opening.previous_record is None
+        assert opening.prior_replies == []
+        assert opening.user_line == "u1"
+        assert opening.target_reply == "a1"
+        assert opening.next_user_line == "u2"
+
+    rows = [
+        Box(role="user", content="u1"),
+        Box(role="assistant", content="a1"),
+        Box(role="user", content="u2"),
+        Box(role="assistant", content="a2"),
+        Box(role="user", content="u3"),
     ]
+    one = _prior_exchanges(rows, 4, 1)
+    assert [(row.role, row.content) for row in one] == [("user", "u2"), ("assistant", "a2")]
+    window = _prior_exchanges(rows, 4, 10)
+    assert [row.content for row in window] == ["u1", "a1", "u2", "a2"]
 
 
 class Capture:
@@ -346,7 +437,7 @@ async def test_flow():
 def main():
     test_validate()
     test_load_prompts()
-    test_messages_are_the_conversation()
+    test_collectors()
     asyncio.run(test_flow())
     print("ok")
 

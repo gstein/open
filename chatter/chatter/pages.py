@@ -48,6 +48,8 @@ def validate_cfg(cfg):
         ids.append(mid)
     if not str(cfg.extraction_model).strip():
         raise SystemExit("config.yaml extraction_model is required")
+    if int(cfg.compaction.raw_messages) < 0:
+        raise SystemExit("config.yaml compaction.raw_messages must be zero or more")
 
 
 def _see_other(path: str):
@@ -140,14 +142,12 @@ def _view(row):
 
 def _render_conversation(conv, *, extraction=None, notice=None):
     cfg = _cfg()
-    # Newest first. appendleft restores the order the page shows.
-    messages = deque()
+    messages = []
     selected = None
-    for row in conv.messages():
-        if selected is None and row.role == "assistant" and row.model:
+    for row in conv.display_messages():
+        if row.role == "assistant" and row.model:
             selected = row.model
-        messages.appendleft(_view(row))
-    messages = list(messages)
+        messages.append(_view(row))
     selected = selected or str(cfg.models[0].id).strip()
     earlier = []
     shown = messages
@@ -250,14 +250,16 @@ def register(app: quart.Quart):
             return _see_other(back)
 
         # Walk before the insert, or the new row would be sent twice.
-        history = deque()
         seen_own_user = False
         for row in conv.messages():
             if row.conversation_id == conversation_id and row.role == "user":
                 seen_own_user = True
-            history.appendleft(row)
-        messages = conv.build_messages(history, user_text)
-        _LOGGER.info(f"Send conversation={conversation_id} model={model_id} history={len(history)}")
+                break
+        raw_tail = int(cfg.compaction.raw_messages)
+        messages = conv.completion_messages(user_text, raw_tail=raw_tail)
+        _LOGGER.info(
+            f"Send conversation={conversation_id} model={model_id} history={len(messages) - 2}"
+        )
         when = dbmod.now_local()
         dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when, None)
         user_row = dbmod.db().q_last_id.first_row()
@@ -347,12 +349,14 @@ def register(app: quart.Quart):
             await quart.flash(f"Unknown model: {model_id}", "danger")
             return _see_other(back)
 
-        found = conv.before_reply(message_id)
-        if found is None:
+        user_row = conv.before_reply(message_id)
+        if user_row is None:
             await quart.flash("That reply is not in this conversation.", "danger")
             return _see_other(back)
-        user_row, kept = found
-        messages = conv.build_messages(kept, user_row.content)
+        raw_tail = int(cfg.compaction.raw_messages)
+        messages = conv.completion_messages(
+            user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
+        )
         title = f"{conv.title} · regen"[:200]
 
         # The new conversation and its reply commit together. A failed call
@@ -363,7 +367,7 @@ def register(app: quart.Quart):
         child = None
         _LOGGER.info(
             f"Regenerate conversation={conversation_id} message={message_id} "
-            f"cut={user_row.id} model={model_id} history={len(kept)}"
+            f"cut={user_row.id} model={model_id} history={len(messages) - 2}"
         )
         try:
             child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
