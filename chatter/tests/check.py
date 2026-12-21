@@ -26,6 +26,7 @@ import httpx
 import quart
 from box import Box
 
+from chatter import compact
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
@@ -541,6 +542,78 @@ async def test_json_object():
     assert "temperature" not in seen[1]
 
 
+def _record(**fields):
+    body = {
+        "present": ["ann"],
+        "where": "kitchen",
+        "clock": "evening",
+        "changed": ["sat down"],
+    }
+    body.update(fields)
+    return json.dumps(body)
+
+
+def test_clump_request():
+    """The clump request omits an opening record and keeps a later one."""
+    opening = Box(
+        previous_record=None,
+        exchanges=[
+            Box(id=1, role="user", content="hello\nthere"),
+            Box(id=2, role="assistant", content="hi"),
+        ],
+    )
+    messages = compact.clump_messages("SYSTEM", opening)
+    assert len(messages) == 2
+    assert messages[0] == {"role": "system", "content": "SYSTEM"}
+    assert messages[1]["role"] == "user"
+    body = json.loads(messages[1]["content"])
+    assert "previous_record" not in body
+    assert body["exchanges"] == [
+        {"role": "user", "content": "hello\nthere"},
+        {"role": "assistant", "content": "hi"},
+    ]
+
+    stored = _record(clock="evening")
+    later = Box(
+        previous_record=stored,
+        exchanges=[Box(id=3, role="user", content="next")],
+    )
+    later_body = json.loads(compact.clump_messages("SYSTEM", later)[1]["content"])
+    assert later_body["previous_record"]["clock"] == "evening"
+    assert list(later_body) == ["previous_record", "exchanges"]
+
+
+def test_accept_record():
+    """A record is the model's text, unchanged, or a reason and no text."""
+    raw = "  " + _record(clock="") + "\n"
+    accepted = compact.accept_record(raw)
+    assert accepted.text == raw
+    assert "reason" not in accepted
+
+    extra = _record(note="kept")
+    assert compact.accept_record(extra).text == extra
+    assert compact.accept_record(_record(changed=[])).text
+    assert compact.accept_record(_record(present=[])).text
+
+    rejects = {
+        "": "not JSON",
+        "[]": "not an object",
+        "null": "not an object",
+        json.dumps({"where": "", "clock": "", "changed": []}): "present is missing",
+        json.dumps({"present": [1], "where": "", "clock": "", "changed": []}): "present is not an array of strings",
+        json.dumps({"present": [], "clock": "", "changed": []}): "where is missing",
+        json.dumps({"present": [], "where": None, "clock": "", "changed": []}): "where is not a string",
+        json.dumps({"present": [], "where": "", "changed": []}): "clock is missing",
+        json.dumps({"present": [], "where": "", "clock": None, "changed": []}): "clock is not a string",
+        json.dumps({"present": [], "where": "", "clock": ""}): "changed is missing",
+        json.dumps({"present": [], "where": "", "clock": "", "changed": [1]}): "changed is not an array of strings",
+    }
+    for text, reason in rejects.items():
+        rejected = compact.accept_record(text)
+        assert rejected.reason == reason
+        assert "text" not in rejected
+
+
 def test_compaction_report():
     """Dashboard counts follow the gather rules and the clump rules."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -697,15 +770,141 @@ async def test_compaction_button():
             assert "/do-compact" not in await page(ready.id)
 
 
+def _message_rows(conversation_id):
+    dbmod.db().q_messages.perform(conversation_id)
+    return {row.id: row for row in dbmod.db().q_messages.fetchall()}
+
+
+async def test_do_compact():
+    """One POST compacts one clump. A bad reply and a second tab write nothing."""
+    replies = []
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        reply = replies.pop(0)
+        return httpx.Response(200, json={
+            "model": "m",
+            "choices": [{"message": {"role": "assistant", "content": reply}}],
+            "usage": {"prompt_tokens": 99},
+        })
+
+    with tempfile.TemporaryDirectory() as tmp:
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        (prompts_dir / "_compress.md").write_text(
+            "---\ntitle: Compress\n---\n\nYou compact one block.\n"
+        )
+        app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
+        app.cfg.compaction.raw_messages = 0
+        app.cfg.compaction.opening_assistants = 2
+        app.cfg.compaction.clump_assistants = 2
+        async with app.test_client() as client:
+            missing = await client.post("/do-compact", form={"conversation_id": 999})
+            assert missing.status_code == 404
+
+            short = Conversation.create("Short", "Helpful", "Be helpful.")
+            _insert(short.id, "user", "u1")
+            _insert(short.id, "assistant", "a1", "m", 7)
+            waiting = await client.post("/do-compact", form={"conversation_id": short.id})
+            assert waiting.status_code == 200
+            assert await waiting.get_json() == {"reason": "nothing waiting"}
+            assert seen == []
+
+            conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+            ids = []
+            for n in range(1, 5):
+                ids.append(_insert(conv.id, "user", f"u{n}"))
+                ids.append(_insert(conv.id, "assistant", f"a{n}", "m", 7 if n == 1 else None))
+            reply_ids = ids[1::2]
+            first_text = "  " + _record() + "\n"
+            second_text = _record(clock="the next day")
+            replies.extend([first_text, second_text])
+
+            opened = await client.post("/do-compact", form={"conversation_id": conv.id})
+            assert opened.status_code == 200
+            opened_body = await opened.get_json()
+            assert opened_body["record_id"] == reply_ids[1]
+            assert opened_body["folded"] == 2
+            assert opened_body["remaining"] == 1
+            assert opened_body["duration"] >= 0
+            request = seen[0]
+            assert request["model"] == "~x-ai/grok-latest"
+            assert request["response_format"] == {"type": "json_object"}
+            assert request["messages"][0] == {"role": "system", "content": "You compact one block."}
+            user_body = json.loads(request["messages"][1]["content"])
+            assert "previous_record" not in user_body
+            assert user_body["exchanges"] == [
+                {"role": "user", "content": "u1"},
+                {"role": "assistant", "content": "a1"},
+                {"role": "user", "content": "u2"},
+                {"role": "assistant", "content": "a2"},
+            ]
+            stored = _message_rows(conv.id)
+            assert stored[reply_ids[0]].compact == "null"
+            assert stored[reply_ids[1]].compact == first_text
+            assert stored[reply_ids[0]].prompt_tokens == 7
+            assert stored[reply_ids[1]].prompt_tokens is None
+            assert stored[reply_ids[0]].content == "a1"
+            assert stored[ids[0]].compact is None
+
+            continued = await client.post("/do-compact", form={"conversation_id": conv.id})
+            assert continued.status_code == 200
+            continued_body = await continued.get_json()
+            assert continued_body["record_id"] == reply_ids[3]
+            assert continued_body["folded"] == 2
+            assert continued_body["remaining"] == 0
+            later = json.loads(seen[1]["messages"][1]["content"])
+            assert later["previous_record"]["clock"] == "evening"
+            assert list(later) == ["previous_record", "exchanges"]
+            assert later["exchanges"][0] == {"role": "user", "content": "u3"}
+            stored = _message_rows(conv.id)
+            assert stored[reply_ids[2]].compact == "null"
+            assert stored[reply_ids[3]].compact == second_text
+            assert stored[reply_ids[0]].prompt_tokens == 7
+
+            bad = Conversation.create("Bad", "Helpful", "Be helpful.")
+            _insert(bad.id, "user", "u1")
+            bad_first = _insert(bad.id, "assistant", "a1", "m", 7)
+            _insert(bad.id, "user", "u2")
+            bad_record = _insert(bad.id, "assistant", "a2", "m")
+            replies.append("nope")
+            rejected = await client.post("/do-compact", form={"conversation_id": bad.id})
+            assert rejected.status_code == 200
+            assert await rejected.get_json() == {"record_id": bad_record, "reason": "not JSON"}
+            bad_rows = _message_rows(bad.id)
+            assert bad_rows[bad_first].compact is None
+            assert bad_rows[bad_record].compact is None
+            assert bad_rows[bad_first].prompt_tokens == 7
+
+            held = Conversation.create("Held", "Helpful", "Be helpful.")
+            _insert(held.id, "user", "u1")
+            _insert(held.id, "assistant", "a1", "m")
+            _insert(held.id, "user", "u2")
+            _insert(held.id, "assistant", "a2", "m")
+            calls = len(seen)
+            app.compacting.add(held.id)
+            busy = await client.post("/do-compact", form={"conversation_id": held.id})
+            assert busy.status_code == 409
+            assert await busy.get_json() == {"reason": "already running"}
+            assert len(seen) == calls
+            for row in _message_rows(held.id).values():
+                assert row.compact is None
+
+
 def main():
     test_validate()
     test_load_prompts()
     test_collectors()
     test_clumps()
+    test_clump_request()
+    test_accept_record()
     test_compaction_report()
     asyncio.run(test_json_object())
     asyncio.run(test_flow())
     asyncio.run(test_compaction_button())
+    asyncio.run(test_do_compact())
     print("ok")
 
 

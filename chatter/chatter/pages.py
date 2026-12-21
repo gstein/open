@@ -1,16 +1,21 @@
-"""Quart routes. GET renders ezt. POST /do-* mutates, then 303 See Other."""
+"""Quart routes. GET renders ezt. POST /do-* mutates, then 303 See Other.
+
+/do-extract renders the page. /do-compact returns JSON for one clump.
+"""
 
 from __future__ import annotations
 
 import io
 import logging
 import pathlib
+import time
 from collections import deque
 
 import ezt
 import quart
 from box import Box
 
+from chatter import compact
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import prompts
@@ -425,8 +430,75 @@ def _render_conversation(conv, *, extraction=None, notice=None):
     return _render("conversation.ezt", page)
 
 
+async def _compact_one(conv):
+    """Compact one clump. The model call stays outside the write transaction."""
+    cfg = _cfg()
+    raw_tail = int(cfg.compaction.raw_messages)
+    opening = int(cfg.compaction.opening_assistants)
+    clump_size = int(cfg.compaction.clump_assistants)
+    clump = conv.next_clump(raw_tail, opening, clump_size)
+    if clump is None:
+        return quart.jsonify(reason="nothing waiting")
+    try:
+        system = prompts.load_named(_prompts_dir(), "_compress.md")
+    except prompts.OperatorPromptError as e:
+        return quart.jsonify(record_id=clump.record_id, reason=str(e))
+    messages = compact.clump_messages(system, clump)
+    model = str(cfg.compaction.model).strip()
+    transport = getattr(quart.current_app, "http_transport", None)
+    _LOGGER.info(
+        f"Compact conversation={conv.id} record={clump.record_id} model={model} "
+        f"exchanges={len(clump.exchanges)}"
+    )
+    started = time.perf_counter()
+    try:
+        result = await openrouter.complete(
+            cfg, model, messages, json_object=True, transport=transport,
+        )
+    except openrouter.MissingKey as e:
+        return quart.jsonify(record_id=clump.record_id, reason=str(e))
+    except openrouter.OpenRouterError as e:
+        return quart.jsonify(record_id=clump.record_id, reason=str(e))
+    duration = round(time.perf_counter() - started, 3)
+    accepted = compact.accept_record(result.text)
+    if "reason" in accepted:
+        return quart.jsonify(record_id=clump.record_id, reason=accepted.reason)
+    conn = dbmod.db().conn
+    conn.execute("BEGIN")
+    err = None
+    try:
+        for message_id in clump.null_ids:
+            dbmod.db().c_set_compact.perform("null", message_id)
+        dbmod.db().c_set_compact.perform(accepted.text, clump.record_id)
+    except Exception:
+        err = "failed"
+        raise
+    finally:
+        if err:
+            conn.rollback()
+            _LOGGER.info(
+                f"Compact rolled back conversation={conv.id} record={clump.record_id}"
+            )
+        else:
+            conn.commit()
+    folded = len(clump.null_ids) + 1
+    fresh = Conversation.load(conv.id)
+    remaining = fresh.compaction_report(raw_tail, opening, clump_size).clumps_remaining
+    _LOGGER.info(
+        f"Compact committed conversation={conv.id} record={clump.record_id} "
+        f"folded={folded} remaining={remaining}"
+    )
+    return quart.jsonify(
+        record_id=clump.record_id,
+        folded=folded,
+        duration=duration,
+        remaining=remaining,
+    )
+
+
 def register(app: quart.Quart):
     """Attach routes to APP. Called after CFG and the database are ready."""
+    app.compacting = set()
 
     @app.get("/")
     async def index():
@@ -450,6 +522,22 @@ def register(app: quart.Quart):
         if conv is None:
             return "No such conversation", 404
         return _render_compact(conv)
+
+    @app.post("/do-compact")
+    async def do_compact():
+        form = await quart.request.form
+        conversation_id = int(form.get("conversation_id") or 0)
+        conv = Conversation.load(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        running = quart.current_app.compacting
+        if conversation_id in running:
+            return quart.jsonify(reason="already running"), 409
+        running.add(conversation_id)
+        try:
+            return await _compact_one(conv)
+        finally:
+            running.discard(conversation_id)
 
     @app.post("/do-create-conversation")
     async def do_create_conversation():
