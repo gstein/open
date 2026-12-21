@@ -1,7 +1,7 @@
 [include "header.ezt"]
 <style>
   .conversation { max-width: 56rem; height: calc(100dvh - 6.5rem); min-height: 16rem; }
-  .conversation > .flex-grow-1 { min-height: 0; overflow-y: auto; }
+  .conversation > .flex-grow-1 { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding-right: 1rem; }
   .conv-header { z-index: 1020; }
   .conv-composer { z-index: 1010; }
   #tools { max-height: 40vh; overflow-y: auto; }
@@ -15,6 +15,9 @@
   details.earlier > summary .bi-chevron-right { margin-right: .25rem; }
   details.earlier[[]open] > summary .bi-chevron-right { transform: rotate(90deg); }
   #text { field-sizing: content; min-height: 4.5rem; max-height: 40vh; }
+  .msg-act { opacity: 0; }
+  .copy-block:hover .msg-act,
+  .copy-block:focus-within .msg-act { opacity: 1; }
 </style>
 
 <div class="conversation mx-auto d-flex flex-column">
@@ -35,7 +38,6 @@
       <ul class="dropdown-menu dropdown-menu-end">
         <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-prompt">View prompt</button></li>
         <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-extract">Extract a character</button></li>
-        <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork">Fork with another prompt</button></li>
         <li><hr class="dropdown-divider"></li>
         <li>
           <form method="post" action="/do-delete-conversation"
@@ -133,6 +135,12 @@
         <span class="visually-hidden">[earlier.who]</span>
         <time>[earlier.created_at]</time>[if-any earlier.model]<span class="model"> · [earlier.model]</span>[end]
         <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+[if-any earlier.is_user]
+        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
+[else]
+        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+[end]
+        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
       </div>
       <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
     </div>
@@ -147,6 +155,12 @@
       <span class="visually-hidden">[messages.who]</span>
       <time>[messages.created_at]</time>[if-any messages.model]<span class="model"> · [messages.model]</span>[end]
       <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+[if-any messages.is_user]
+      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
+[else]
+      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+[end]
+      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
     </div>
     <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
   </div>
