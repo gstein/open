@@ -386,6 +386,7 @@ def _render_compact(conv):
         floor=_compact_floor(report),
         has_records=ezt.boolean(report.clumps),
         clumps=clumps,
+        can_run=ezt.boolean(report.state == "ready"),
     )
     page = _page(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
     return _render("compact.ezt", page)

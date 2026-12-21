@@ -749,7 +749,10 @@ async def test_compaction_button():
             board = await client.get(f"/c/{ready.id}/compact")
             assert board.status_code == 200
             board_html = await board.get_data(as_text=True)
-            assert "This page does not run a pass." in board_html
+            assert "This page does not run a pass." not in board_html
+            assert 'id="compact-start"' in board_html
+            assert "Compact one clump" in board_html
+            assert "Each click compacts one clump." in board_html
             assert "The last reply is at the working window." in board_html
             assert "GPT-4o mini" in board_html
             assert "~x-ai/grok-latest" in board_html
@@ -757,8 +760,20 @@ async def test_compaction_button():
             missing = await client.get("/c/999/compact")
             assert missing.status_code == 404
 
+            app.cfg.models[0].working_tokens = 10000
+            under = await client.get(f"/c/{ready.id}/compact")
+            assert under.status_code == 200
+            under_html = await under.get_data(as_text=True)
+            assert 'id="compact-start"' in under_html
+            assert ">Compact</a>" not in await page(ready.id)
+            app.cfg.models[0].working_tokens = 40
+
             short, _ = _measured_log(9, 40)
             assert ">Compact</a>" not in await page(short.id)
+            short_board = await client.get(f"/c/{short.id}/compact")
+            short_html = await short_board.get_data(as_text=True)
+            assert 'id="compact-start"' not in short_html
+            assert "No full clump is ready, so this page has nothing to run." in short_html
 
             done, reply_ids = _measured_log(10, 40)
             for reply_id in reply_ids[:-1]:

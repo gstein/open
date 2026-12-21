@@ -9,13 +9,23 @@
 </div>
 
 <p>[stats.status]</p>
+[if-any stats.can_run]
+<p>
+  <button type="button" class="btn btn-primary btn-sm" id="compact-start"
+          data-conversation="[conv.id]">Compact one clump</button>
+</p>
+<p class="small text-muted">Each click compacts one clump. Click again for the next. Reload to refresh the counts.</p>
+[else]
+<p class="small text-muted">No full clump is ready, so this page has nothing to run.</p>
+[end]
+<p id="compact-live" class="d-none" role="status"></p>
+<ul id="compact-log" class="mb-4"></ul>
 <p class="small text-muted">
   [stats.model_label] ([stats.model_id]).
   Compressor [stats.compressor].
   Raw tail [stats.raw_messages].
   Opening clump [stats.opening].
   Later clumps [stats.clump].
-  This page does not run a pass.
 </p>
 
 <div class="row g-3 mb-4">
@@ -164,5 +174,59 @@
   </table>
 </div>
 [end]
+
+<script>
+// EZT parses an opening square bracket, so this script avoids them.
+(function () {
+  var start = document.getElementById("compact-start");
+  if (!start) {
+    return;
+  }
+  var live = document.getElementById("compact-live");
+  var log = document.getElementById("compact-log");
+
+  function show(el) {
+    el.classList.remove("d-none");
+  }
+  function line(text) {
+    var item = document.createElement("li");
+    item.textContent = text;
+    log.appendChild(item);
+  }
+
+  start.addEventListener("click", function () {
+    start.disabled = true;
+    show(live);
+    live.textContent = "Compacting.";
+    var body = new FormData();
+    body.append("conversation_id", start.dataset.conversation);
+    fetch("/do-compact", {method: "POST", body: body}).then(function (response) {
+      return response.json();
+    }).then(function (payload) {
+      if (payload.reason) {
+        if (payload.record_id) {
+          line("Message " + payload.record_id + " was not stored. " + payload.reason);
+        }
+        live.textContent = payload.reason;
+        return;
+      }
+      line(
+        "Message " + payload.record_id
+        + " stored. Folded " + payload.folded
+        + ". " + payload.duration + " seconds. "
+        + payload.remaining + " full clumps left."
+      );
+      if (payload.remaining) {
+        start.disabled = false;
+        live.textContent = "Click again for the next clump. Reload to refresh the counts.";
+        return;
+      }
+      live.textContent = "No full clump is left. Reload to see the column.";
+    }).catch(function () {
+      live.textContent = "The request failed. Reload to see the column.";
+    });
+  });
+})();
+</script>
 
 [include "footer.ezt"]
