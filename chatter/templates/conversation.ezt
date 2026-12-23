@@ -141,7 +141,7 @@
         <time>[earlier.created_at]</time>[if-any earlier.model]<span class="model"> · [earlier.model]</span>[end][if-any earlier.prompt_tokens]<span class="ms-1" title="Prompt tokens: [earlier.prompt_tokens]" aria-label="Prompt tokens: [earlier.prompt_tokens]"><i class="bi bi-info-circle"></i></span>[end]
         <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
 [if-any earlier.is_user]
-        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
+        <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
 [else]
         <form method="post" action="/do-regenerate" class="d-inline regen-form">
           <input type="hidden" name="conversation_id" value="[conv.id]">
@@ -153,6 +153,24 @@
         <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
       </div>
       <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
+[if-any earlier.is_user]
+      <form method="post" action="/do-edit" class="edit-form d-none mt-2 text-start">
+        <input type="hidden" name="conversation_id" value="[conv.id]">
+        <input type="hidden" name="message_id" value="[earlier.id]">
+        <input type="hidden" name="model" value="" class="edit-model">
+        <label class="small text-muted d-block mb-1">System prompt
+          <select class="form-select form-select-sm w-auto" name="prompt_name">
+            <option value="prior" selected>Prior prompt</option>
+[for prompts]
+            <option value="[prompts.id]">[prompts.title]</option>
+[end]
+          </select>
+        </label>
+        <textarea class="form-control mb-2" name="text" rows="3">[earlier.content]</textarea>
+        <button class="btn btn-primary btn-sm" type="submit">Send edit</button>
+        <button class="btn btn-link btn-sm edit-cancel" type="button">Cancel</button>
+      </form>
+[end]
     </div>
 [end]
   </div>
@@ -166,7 +184,7 @@
       <time>[messages.created_at]</time>[if-any messages.model]<span class="model"> · [messages.model]</span>[end][if-any messages.prompt_tokens]<span class="ms-1" title="Prompt tokens: [messages.prompt_tokens]" aria-label="Prompt tokens: [messages.prompt_tokens]"><i class="bi bi-info-circle"></i></span>[end]
       <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
 [if-any messages.is_user]
-      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
+      <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
 [else]
       <form method="post" action="/do-regenerate" class="d-inline regen-form">
         <input type="hidden" name="conversation_id" value="[conv.id]">
@@ -178,6 +196,24 @@
       <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
     </div>
     <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
+[if-any messages.is_user]
+    <form method="post" action="/do-edit" class="edit-form d-none mt-2 text-start">
+      <input type="hidden" name="conversation_id" value="[conv.id]">
+      <input type="hidden" name="message_id" value="[messages.id]">
+      <input type="hidden" name="model" value="" class="edit-model">
+      <label class="small text-muted d-block mb-1">System prompt
+        <select class="form-select form-select-sm w-auto" name="prompt_name">
+          <option value="prior" selected>Prior prompt</option>
+[for prompts]
+          <option value="[prompts.id]">[prompts.title]</option>
+[end]
+        </select>
+      </label>
+      <textarea class="form-control mb-2" name="text" rows="3">[messages.content]</textarea>
+      <button class="btn btn-primary btn-sm" type="submit">Send edit</button>
+      <button class="btn btn-link btn-sm edit-cancel" type="button">Cancel</button>
+    </form>
+[end]
   </div>
 [end]
 </div>
@@ -227,6 +263,29 @@
       var chosen = document.getElementById("model");
       regen.querySelector(".regen-model").value = chosen.value;
       regen.querySelector("button").disabled = true;
+      show(document.getElementById("sending"), "d-flex");
+    });
+  });
+
+  document.querySelectorAll(".edit-open").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      btn.closest(".copy-block").querySelector(".edit-form").classList.remove("d-none");
+    });
+  });
+  document.querySelectorAll(".edit-cancel").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      btn.closest(".edit-form").classList.add("d-none");
+    });
+  });
+  document.querySelectorAll(".edit-form").forEach(function (form) {
+    form.addEventListener("submit", function (event) {
+      if (!confirm("Edit this message as a new conversation? The original stays.")) {
+        event.preventDefault();
+        return;
+      }
+      var chosen = document.getElementById("model");
+      form.querySelector(".edit-model").value = chosen.value;
+      form.querySelector("button").disabled = true;
       show(document.getElementById("sending"), "d-flex");
     });
   });

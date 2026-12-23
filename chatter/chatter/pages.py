@@ -746,3 +746,86 @@ def register(app: quart.Quart):
             await quart.flash(err, "danger")
             return _see_other(back)
         return _see_other(f"/c/{child.id}?at={user_row.id}")
+
+    @app.post("/do-edit")
+    async def do_edit():
+        form = await quart.request.form
+        cfg = _cfg()
+        conversation_id = int(form.get("conversation_id") or 0)
+        conv = Conversation.load(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        back = f"/c/{conversation_id}"
+        message_id = int(form.get("message_id") or 0)
+        text = (form.get("text") or "").strip()
+        if not text:
+            await quart.flash("Write a message first.", "danger")
+            return _see_other(back)
+        model_id = (form.get("model") or "").strip()
+        if _model(cfg, model_id) is None:
+            await quart.flash(f"Unknown model: {model_id}", "danger")
+            return _see_other(back)
+        choice = (form.get("prompt_name") or "prior").strip()
+        if choice == "prior":
+            prompt_name = conv.prompt_name
+            prompt_text = conv.prompt_text
+        else:
+            prompt = _find_prompt(choice)
+            if prompt is None:
+                await quart.flash(f"Unknown system prompt: {choice}", "danger")
+                return _see_other(back)
+            prompt_name = prompt.title
+            prompt_text = prompt.text
+        try:
+            cut = conv.cut_before(message_id)
+        except ValueError:
+            await quart.flash("That message is not in this conversation.", "danger")
+            return _see_other(back)
+
+        raw_tail = int(cfg.compaction.raw_messages)
+        messages = conv.completion_messages(text, omit_from=message_id, raw_tail=raw_tail)
+        # The child may snapshot a different prompt than the parent.
+        messages[0]["content"] = prompt_text
+        title = f"{conv.title} · edit"[:200]
+
+        conn = dbmod.db().conn
+        conn.execute("BEGIN")
+        err = None
+        child = None
+        edited_id = None
+        _LOGGER.info(
+            f"Edit conversation={conversation_id} message={message_id} "
+            f"cut={cut} model={model_id} prompt={choice} history={len(messages) - 2}"
+        )
+        try:
+            child = conv.fork(title, prompt_name, prompt_text, cut)
+            dbmod.db().c_insert_message.perform(
+                child.id, "user", text, None, dbmod.now_local(), None,
+            )
+            edited_id = dbmod.db().q_last_id.first_row().id
+            transport = getattr(quart.current_app, "http_transport", None)
+            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+            dbmod.db().c_insert_message.perform(
+                child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                result.prompt_tokens,
+            )
+        except openrouter.MissingKey as e:
+            err = str(e)
+        except openrouter.OpenRouterError as e:
+            err = str(e)
+        except Exception:
+            err = "failed"
+            raise
+        finally:
+            if err:
+                conn.rollback()
+                _LOGGER.info(
+                    f"Edit rolled back conversation={conversation_id} message={message_id}"
+                )
+            else:
+                conn.commit()
+                _LOGGER.info(f"Edit committed child={child.id}")
+        if err:
+            await quart.flash(err, "danger")
+            return _see_other(back)
+        return _see_other(f"/c/{child.id}?at={edited_id}")

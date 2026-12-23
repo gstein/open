@@ -157,6 +157,21 @@ class Conversation:
             return None
         return None
 
+    def cut_before(self, message_id):
+        """The message id before this user row, or None when it is first.
+
+        The edited row and everything after it stay on the parent. A missing
+        row, or one that is not a user message, is a caller bug.
+        """
+        previous = None
+        for row in self._rows_oldest_first():
+            if row.id == message_id:
+                if row.role != "user":
+                    raise ValueError(f"message {message_id} is not a user message")
+                return previous.id if previous else None
+            previous = row
+        raise ValueError(f"message {message_id} is not in this conversation")
+
     def _rows_oldest_first(self, omit_from=None):
         """This log, oldest first.
 

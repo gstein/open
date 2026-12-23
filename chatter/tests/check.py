@@ -908,6 +908,127 @@ async def test_do_compact():
                 assert row.compact is None
 
 
+async def test_edit():
+    """A pencil forks the edited user text and sends it. A failure leaves no child."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if body["messages"][-1]["content"] == "fail":
+            return httpx.Response(500, text="nope")
+        return httpx.Response(200, json={
+            "model": body["model"],
+            "choices": [{"message": {"role": "assistant", "content": "new reply"}}],
+            "usage": {"prompt_tokens": 11},
+        })
+
+    with tempfile.TemporaryDirectory() as tmp:
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        (prompts_dir / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
+        app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
+        async with app.test_client() as client:
+            conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+            first = _insert(conv.id, "user", "one")
+            kept = _insert(conv.id, "assistant", "two", "openai/gpt-4o-mini")
+            edited = _insert(conv.id, "user", "three")
+            _insert(conv.id, "assistant", "four", "openai/gpt-4o-mini")
+            page = await client.get(f"/c/{conv.id}")
+            html = await page.get_data(as_text=True)
+            assert 'action="/do-edit"' in html
+            assert "Prior prompt" in html
+            assert 'value="terse"' in html
+            assert "Edit this message as a new conversation?" in html
+
+            empty = await client.post("/do-edit", form={
+                "conversation_id": str(conv.id),
+                "message_id": str(edited),
+                "model": "openai/gpt-4o-mini",
+                "prompt_name": "prior",
+                "text": "  ",
+            }, follow_redirects=True)
+            assert "Write a message first." in await empty.get_data(as_text=True)
+            assert seen == []
+
+            middle = await client.post("/do-edit", form={
+                "conversation_id": str(conv.id),
+                "message_id": str(edited),
+                "model": "openai/gpt-4o-mini",
+                "prompt_name": "prior",
+                "text": "replacement",
+            })
+            assert middle.status_code == 303
+            child = dbmod.db().q_conversation.first_row(2)
+            assert child.parent_id == conv.id
+            assert child.fork_message_id == kept
+            assert child.prompt_name == "Helpful"
+            assert child.prompt_text == "Be helpful."
+            assert child.title == "Chat · edit"
+            child_rows = list(_message_rows(2).values())
+            assert [(row.role, row.content) for row in child_rows] == [
+                ("user", "replacement"),
+                ("assistant", "new reply"),
+            ]
+            assert middle.headers["Location"] == f"/c/2?at={child_rows[0].id}"
+            assert seen[0]["messages"] == [
+                {"role": "system", "content": "Be helpful."},
+                {"role": "user", "content": "one"},
+                {"role": "assistant", "content": "two"},
+                {"role": "user", "content": "replacement"},
+            ]
+            parent_html = await (await client.get(f"/c/{conv.id}")).get_data(as_text=True)
+            assert "three" in parent_html
+            assert "four" in parent_html
+            assert "replacement" not in parent_html
+            child_log = [(row.role, row.content) for row in Conversation.load(2).display_messages()]
+            assert child_log == [
+                ("user", "one"),
+                ("assistant", "two"),
+                ("user", "replacement"),
+                ("assistant", "new reply"),
+            ]
+
+            opening = await client.post("/do-edit", form={
+                "conversation_id": str(conv.id),
+                "message_id": str(first),
+                "model": "openai/gpt-4o",
+                "prompt_name": "terse",
+                "text": "fresh start",
+            })
+            assert opening.status_code == 303
+            fresh = dbmod.db().q_conversation.first_row(3)
+            assert fresh.parent_id == conv.id
+            assert fresh.fork_message_id is None
+            assert fresh.prompt_name == "Terse"
+            assert fresh.prompt_text == "Be brief."
+            assert seen[1]["messages"] == [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "fresh start"},
+            ]
+            fresh_log = [(row.role, row.content) for row in Conversation.load(3).display_messages()]
+            assert fresh_log == [
+                ("user", "fresh start"),
+                ("assistant", "new reply"),
+            ]
+
+            dbmod.db().q_conversations.perform()
+            before = [row.id for row in dbmod.db().q_conversations.fetchall()]
+            failed = await client.post("/do-edit", form={
+                "conversation_id": str(conv.id),
+                "message_id": str(edited),
+                "model": "openai/gpt-4o-mini",
+                "prompt_name": "prior",
+                "text": "fail",
+            }, follow_redirects=True)
+            failed_html = await failed.get_data(as_text=True)
+            assert "OpenRouter" in failed_html
+            dbmod.db().q_conversations.perform()
+            after = [row.id for row in dbmod.db().q_conversations.fetchall()]
+            assert after == before
+
+
 def main():
     test_validate()
     test_load_prompts()
@@ -920,6 +1041,7 @@ def main():
     asyncio.run(test_flow())
     asyncio.run(test_compaction_button())
     asyncio.run(test_do_compact())
+    asyncio.run(test_edit())
     print("ok")
 
 
