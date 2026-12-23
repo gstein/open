@@ -337,21 +337,31 @@ class Conversation:
         if measured_at is not None:
             raw_before = len(self.prompt_text) + sum(len(row.content) for row in rows[:measured_at])
 
-        sent_user = sent_raw = sent_record = skipped_nulls = skipped_chars = 0
+        before_users = before_user_chars = 0
+        before_raw = before_raw_chars = 0
+        record_messages = sent_record = skipped_nulls = skipped_chars = 0
         for i, row in enumerate(rows):
-            if i < cut and row.role == "assistant" and row.compact == "null":
+            if i >= cut:
+                break
+            if row.role == "assistant" and row.compact == "null":
                 skipped_nulls += 1
                 skipped_chars += len(row.content)
-                continue
-            if i < cut and row.role == "assistant" and row.compact:
+            elif row.role == "assistant" and row.compact:
+                record_messages += 1
                 sent_record += len(row.compact)
-                continue
-            if row.role == "user":
-                sent_user += len(row.content)
+            elif row.role == "user":
+                before_users += 1
+                before_user_chars += len(row.content)
             elif row.role == "assistant":
-                sent_raw += len(row.content)
+                before_raw += 1
+                before_raw_chars += len(row.content)
         tail = rows[cut:]
-        gathered = len(self.prompt_text) + sent_user + sent_raw + sent_record
+        tail_chars = sum(len(row.content) for row in tail)
+        gathered_messages = 1 + before_users + before_raw + record_messages + len(tail)
+        gathered = (
+            len(self.prompt_text) + before_user_chars + before_raw_chars
+            + sent_record + tail_chars
+        )
 
         eligible = [row for row in rows[:cut] if row.role == "assistant"]
         folded = sum(1 for row in eligible if row.compact == "null")
@@ -401,14 +411,18 @@ class Conversation:
             model_id=model_id,
             measured=measured,
             raw_before_measured=raw_before,
+            gathered_messages=gathered_messages,
             gathered_chars=gathered,
-            sent_user_chars=sent_user,
-            sent_assistant_raw_chars=sent_raw,
+            before_user_messages=before_users,
+            before_user_chars=before_user_chars,
+            before_raw_messages=before_raw,
+            before_raw_chars=before_raw_chars,
+            record_messages=record_messages,
             sent_record_chars=sent_record,
             skipped_nulls=skipped_nulls,
             skipped_chars=skipped_chars,
             tail_messages=len(tail),
-            tail_chars=sum(len(row.content) for row in tail),
+            tail_chars=tail_chars,
             tail_assistants=sum(1 for row in tail if row.role == "assistant"),
             eligible=len(eligible),
             folded=folded,

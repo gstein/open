@@ -239,7 +239,7 @@ def _compact_projection(report):
         sentence
         + f" At that ratio, the {_n(report.full_chars)} characters in the remaining full clumps"
         + f" would become about {_n(projected)} characters."
-        + f" The gathered request would {verb} from about {_n(_tokens(report.gathered_chars))} tokens"
+        + f" What we will send would {verb} from about {_n(_tokens(report.gathered_chars))} tokens"
         + f" to about {_n(_tokens(after))}."
     )
 
@@ -293,7 +293,7 @@ def _compact_floor(report):
         return None
     floor = report.gathered_chars - report.full_chars
     return (
-        f"If those remaining full-clump replies contributed nothing, the gathered request would be "
+        f"If those remaining full-clump replies contributed nothing, what we will send would be "
         f"about {_n(_tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored records would remain."
     )
 
@@ -349,6 +349,7 @@ def _render_compact(conv):
         measured=measured,
         window=window,
         headroom=headroom,
+        gathered_messages=_n(report.gathered_messages),
         gathered_tokens=_n(_tokens(report.gathered_chars)),
         gathered_chars=_n(report.gathered_chars),
         messages=_n(report.messages),
@@ -361,10 +362,13 @@ def _render_compact(conv):
         assistant_chars=_n(report.assistant_chars),
         user_avg=_n(user_avg),
         assistant_avg=_n(assistant_avg),
-        sent_user_chars=_n(report.sent_user_chars),
-        sent_user_tokens=_n(_tokens(report.sent_user_chars)),
-        sent_raw_chars=_n(report.sent_assistant_raw_chars),
-        sent_raw_tokens=_n(_tokens(report.sent_assistant_raw_chars)),
+        before_user_messages=_n(report.before_user_messages),
+        before_user_chars=_n(report.before_user_chars),
+        before_user_tokens=_n(_tokens(report.before_user_chars)),
+        before_raw_messages=_n(report.before_raw_messages),
+        before_raw_chars=_n(report.before_raw_chars),
+        before_raw_tokens=_n(_tokens(report.before_raw_chars)),
+        record_messages=_n(report.record_messages),
         sent_record_chars=_n(report.sent_record_chars),
         sent_record_tokens=_n(_tokens(report.sent_record_chars)),
         prompt_tokens_est=_n(_tokens(report.prompt_chars)),
@@ -374,6 +378,7 @@ def _render_compact(conv):
         tail_chars=_n(report.tail_chars),
         tail_tokens=_n(_tokens(report.tail_chars)),
         tail_assistants=_n(report.tail_assistants),
+        tail_users=_n(report.tail_messages - report.tail_assistants),
         eligible=_n(report.eligible),
         folded=_n(report.folded),
         records=_n(report.records),

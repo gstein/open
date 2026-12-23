@@ -639,6 +639,13 @@ def test_compaction_report():
         done = conv.compaction_report(2, 1, 1)
         assert done.state == "done"
         assert done.gathered_chars == 1 + 2 + 2 + 1 + 2
+        assert done.before_user_messages == 1
+        assert done.before_user_chars == 2
+        assert done.before_raw_messages == 0
+        assert done.record_messages == 1
+        assert done.tail_messages == 2
+        assert done.tail_chars == 1 + 2
+        assert done.gathered_messages == 5
         assert done.sent_record_chars == 2
         assert done.records == 1
         assert done.replaced_chars == 4
@@ -693,6 +700,15 @@ def test_compaction_report():
         assert later_report.clumps[0].folded == 2
         assert later_report.skipped_nulls == 1
         assert later_report.skipped_chars == 2
+        assert later_report.before_user_messages == 4
+        assert later_report.before_user_chars == 4
+        assert later_report.before_raw_messages == 2
+        assert later_report.before_raw_chars == 2 + 4
+        assert later_report.record_messages == 1
+        assert later_report.tail_messages == 1
+        assert later_report.tail_chars == 4
+        assert later_report.gathered_messages == 9
+        assert later_report.gathered_chars == 1 + 4 + 6 + 3 + 4
 
 
 def _measured_log(assistants_outside, prompt_tokens):

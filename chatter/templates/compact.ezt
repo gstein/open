@@ -50,7 +50,7 @@
   <div class="col-6 col-lg-3">
     <div class="card h-100">
       <div class="card-body">
-        <div class="text-muted small">Gathered now</div>
+        <div class="text-muted small">Will send</div>
         <div class="fs-4">[stats.gathered_tokens]</div>
         <div class="small">[stats.gathered_chars] characters, about this many tokens</div>
       </div>
@@ -92,22 +92,28 @@
 </div>
 
 <h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
-<p class="small text-muted">No new user line. Four characters per token. Folded replies are omitted. A stored record is sent in place of that reply.</p>
+<p class="small text-muted">No new user line. Four characters per token. A stored record is sent in place of that reply.</p>
 <div class="table-responsive mb-4">
   <table class="table table-sm align-middle">
     <thead>
-      <tr><th>Piece</th><th class="text-end">Characters</th><th class="text-end">About tokens</th></tr>
+      <tr><th>Piece</th><th class="text-end">Messages</th><th class="text-end">Characters</th><th class="text-end">About tokens</th></tr>
     </thead>
     <tbody>
-      <tr><td>System prompt</td><td class="text-end">[stats.prompt_chars]</td><td class="text-end">[stats.prompt_tokens_est]</td></tr>
-      <tr><td>User lines</td><td class="text-end">[stats.sent_user_chars]</td><td class="text-end">[stats.sent_user_tokens]</td></tr>
-      <tr><td>Assistant text still raw</td><td class="text-end">[stats.sent_raw_chars]</td><td class="text-end">[stats.sent_raw_tokens]</td></tr>
-      <tr><td>Stored records</td><td class="text-end">[stats.sent_record_chars]</td><td class="text-end">[stats.sent_record_tokens]</td></tr>
-      <tr><th>Gathered</th><th class="text-end">[stats.gathered_chars]</th><th class="text-end">[stats.gathered_tokens]</th></tr>
+      <tr><td>System prompt</td><td class="text-end">1</td><td class="text-end">[stats.prompt_chars]</td><td class="text-end">[stats.prompt_tokens_est]</td></tr>
+      <tr><td>User lines, before the tail</td><td class="text-end">[stats.before_user_messages]</td><td class="text-end">[stats.before_user_chars]</td><td class="text-end">[stats.before_user_tokens]</td></tr>
+      <tr><td>Assistant text still raw, before the tail</td><td class="text-end">[stats.before_raw_messages]</td><td class="text-end">[stats.before_raw_chars]</td><td class="text-end">[stats.before_raw_tokens]</td></tr>
+      <tr><td>Stored records, compacted assistant replies</td><td class="text-end">[stats.record_messages]</td><td class="text-end">[stats.sent_record_chars]</td><td class="text-end">[stats.sent_record_tokens]</td></tr>
+      <tr><td>Raw tail, [stats.tail_assistants] assistant and [stats.tail_users] user messages</td><td class="text-end">[stats.tail_messages]</td><td class="text-end">[stats.tail_chars]</td><td class="text-end">[stats.tail_tokens]</td></tr>
+      <tr><th>Will send</th><th class="text-end">[stats.gathered_messages]</th><th class="text-end">[stats.gathered_chars]</th><th class="text-end">[stats.gathered_tokens]</th></tr>
+      <tr class="text-muted">
+        <td style="padding-top: 1.25rem">Folded replies, omitted</td>
+        <td class="text-end" style="padding-top: 1.25rem">[stats.skipped_nulls]</td>
+        <td class="text-end" style="padding-top: 1.25rem">[stats.skipped_chars]</td>
+        <td class="text-end" style="padding-top: 1.25rem">0</td>
+      </tr>
     </tbody>
   </table>
 </div>
-<p>[stats.skipped_nulls] folded replies are omitted, [stats.skipped_chars] characters of assistant text.</p>
 
 <h2 class="h6 text-uppercase text-muted">Compaction</h2>
 <div class="row g-3 mb-3">
