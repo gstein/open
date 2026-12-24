@@ -122,6 +122,11 @@ def test_collectors():
             {"role": "assistant", "content": "a3"},
             {"role": "user", "content": "u4"},
         ]
+        tweaked = conv.completion_messages("u4", raw_tail=2, tweak="Stop the tic.")
+        assert tweaked[-2] == {"role": "system", "content": "Stop the tic."}
+        assert tweaked[-1] == {"role": "user", "content": "u4"}
+        assert tweaked[0]["content"] == "Be helpful."
+        assert conv.completion_messages("u4", raw_tail=2, tweak="  ") == sent
 
         edited = conv.completion_messages("edited", omit_from=ids[4], raw_tail=2)
         assert edited == [
@@ -1045,6 +1050,82 @@ async def test_edit():
             assert after == before
 
 
+async def test_tweak():
+    """A tweak is a second system message. The stored prompt stays locked."""
+    capture = Capture()
+    with tempfile.TemporaryDirectory() as tmp:
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        (prompts_dir / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
+        (prompts_dir / "_extract.md").write_text("---\ntitle: Extract\n---\n\nExtract only the named person.\n")
+        (prompts_dir / "_compress.md").write_text("---\ntitle: Compress\n---\n\nCompact.\n")
+        app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(capture.handler), prompts_dir)
+        async with app.test_client() as client:
+            created = await client.post("/do-create-conversation", form={
+                "title": "Chat",
+                "prompt_name": "helpful",
+            })
+            assert created.status_code == 303
+            page = await (await client.get("/c/1")).get_data(as_text=True)
+            assert 'title="No tweak."' in page
+            assert "link-secondary" in page
+            assert 'action="/do-tweak"' in page
+
+            saved = await client.post("/do-tweak", form={
+                "conversation_id": "1",
+                "tweak": "  Stop the tic.  ",
+            })
+            assert saved.status_code == 303
+            assert app.tweaks[1] == "Stop the tic."
+            page = await (await client.get("/c/1")).get_data(as_text=True)
+            assert 'title="Stop the tic."' in page
+            assert "link-body" in page
+            assert "Be helpful." in page
+
+            sent = await client.post("/do-send", form={
+                "conversation_id": "1",
+                "model": "openai/gpt-4o-mini",
+                "text": "hello",
+            })
+            assert sent.status_code == 303
+            assert capture.body["messages"] == [
+                {"role": "system", "content": "Be helpful."},
+                {"role": "system", "content": "Stop the tic."},
+                {"role": "user", "content": "hello"},
+            ]
+            assert dbmod.db().q_conversation.first_row(1).prompt_text == "Be helpful."
+
+            extracted = await client.post("/do-extract", form={
+                "conversation_id": "1",
+                "character": "Alice",
+            })
+            assert extracted.status_code == 200
+            assert len(capture.body["messages"]) == 2
+            assert "Stop the tic." not in capture.body["messages"][1]["content"]
+
+            forked = await client.post("/do-fork-prompt", form={
+                "conversation_id": "1",
+                "prompt_name": "terse",
+            })
+            assert forked.status_code == 303
+            assert forked.headers["Location"] == "/c/2"
+            assert app.tweaks[2] == "Stop the tic."
+            child = await (await client.get("/c/2")).get_data(as_text=True)
+            assert 'title="Stop the tic."' in child
+            assert "Be brief." in child
+
+            cleared = await client.post("/do-tweak", form={
+                "conversation_id": "1",
+                "tweak": "   ",
+            })
+            assert cleared.status_code == 303
+            assert 1 not in app.tweaks
+            assert app.tweaks[2] == "Stop the tic."
+            parent = await (await client.get("/c/1")).get_data(as_text=True)
+            assert 'title="No tweak."' in parent
+
+
 def main():
     test_validate()
     test_load_prompts()
@@ -1058,6 +1139,7 @@ def main():
     asyncio.run(test_compaction_button())
     asyncio.run(test_do_compact())
     asyncio.run(test_edit())
+    asyncio.run(test_tweak())
     print("ok")
 
 

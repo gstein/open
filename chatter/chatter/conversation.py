@@ -199,16 +199,17 @@ class Conversation:
         """
         yield from self._rows_oldest_first()
 
-    def completion_messages(self, user_text, *, omit_from=None, raw_tail=30):
+    def completion_messages(self, user_text, *, omit_from=None, raw_tail=30, tweak=None):
         """The chat-completions list for one turn.
 
         The system message is this conversation's stored prompt. omit_from
         drops that row and every newer row, then the tail is counted on what
         remains. The last raw_tail stored messages use content. Older
         assistant rows use compact when it is set, and content when it is
-        not. The text null adds nothing. User rows use content. user_text
-        is appended after that tail, so it does not push a stored message
-        into the compacted prefix.
+        not. The text null adds nothing. User rows use content. A tweak, when
+        set, is a second system message after that log and before the new
+        user line. user_text is appended last, so it does not push a stored
+        message into the compacted prefix.
         """
         rows = self._rows_oldest_first(omit_from)
         older_count = max(0, len(rows) - raw_tail)
@@ -221,6 +222,9 @@ class Conversation:
             else:
                 text = row.content
             messages.append({"role": row.role, "content": text})
+        tweak = (tweak or "").strip()
+        if tweak:
+            messages.append({"role": "system", "content": tweak})
         messages.append({"role": "user", "content": user_text})
         return messages
 

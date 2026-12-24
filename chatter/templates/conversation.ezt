@@ -55,10 +55,22 @@
     </div>
   </div>
   <div class="small text-muted">
-    [conv.prompt_name][if-any conv.parent_id] · fork of <a href="/c/[conv.parent_id]">#[conv.parent_id]</a>[end]
+    [conv.prompt_name]
+    · <button class="btn btn-link btn-sm p-0 align-baseline [if-any tweak_set]link-body[else]link-secondary[end]" type="button"
+            data-bs-toggle="collapse" data-bs-target="#tool-tweak"
+            aria-controls="tool-tweak" aria-label="Edit prompt tweak" title="[tweak_title]">Tweak</button>[if-any conv.parent_id] · fork of <a href="/c/[conv.parent_id]">#[conv.parent_id]</a>[end]
   </div>
 
   <div id="tools">
+
+    <div class="collapse" id="tool-tweak" data-bs-parent="#tools">
+      <form method="post" action="/do-tweak" class="d-flex gap-2 pt-2">
+        <input type="hidden" name="conversation_id" value="[conv.id]">
+        <label class="visually-hidden" for="tweak">Prompt tweak</label>
+        <textarea class="form-control form-control-sm tool-focus" id="tweak" name="tweak" rows="2">[tweak]</textarea>
+        <button class="btn btn-primary btn-sm" type="submit">Save</button>
+      </form>
+    </div>
 
     <div class="collapse" id="tool-rename" data-bs-parent="#tools">
       <form method="post" action="/do-rename-conversation" class="d-flex gap-2 pt-2">

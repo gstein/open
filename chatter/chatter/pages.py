@@ -420,6 +420,7 @@ def _render_conversation(conv, *, extraction=None, notice=None):
                 shown = messages[i:]
                 break
     compact_reason = _compaction_reason(conv, cfg, selected, latest_tokens)
+    tweak = _tweak(conv.id) or ""
     page = _page(
         title=conv.title,
         conv=conv,
@@ -432,6 +433,9 @@ def _render_conversation(conv, *, extraction=None, notice=None):
         prompts=prompts.load_prompts(_prompts_dir()),
         needs_compaction=ezt.boolean(compact_reason),
         compact_reason=compact_reason,
+        tweak=tweak,
+        tweak_set=ezt.boolean(tweak),
+        tweak_title=tweak or "No tweak.",
     )
     return _render("conversation.ezt", page)
 
@@ -502,9 +506,27 @@ async def _compact_one(conv):
     )
 
 
+def _tweak(conversation_id):
+    """The in-memory prompt tweak for this conversation, or None."""
+    return quart.current_app.tweaks.get(conversation_id) or None
+
+
+def _copy_tweak(parent_id, child_id):
+    """A fork keeps the parent's tweak. A restart still drops both."""
+    tweak = quart.current_app.tweaks.get(parent_id)
+    if tweak:
+        quart.current_app.tweaks[child_id] = tweak
+
+
+def _history_count(messages):
+    """Stored turns in the request. System messages and the new user line are not history."""
+    return sum(message["role"] != "system" for message in messages) - 1
+
+
 def register(app: quart.Quart):
     """Attach routes to APP. Called after CFG and the database are ready."""
     app.compacting = set()
+    app.tweaks = {}
 
     @app.get("/")
     async def index():
@@ -572,6 +594,20 @@ def register(app: quart.Quart):
         _LOGGER.info(f"Renamed conversation={conversation_id}")
         return _see_other(f"/c/{conversation_id}")
 
+    @app.post("/do-tweak")
+    async def do_tweak():
+        form = await quart.request.form
+        conversation_id = int(form.get("conversation_id") or 0)
+        if Conversation.load(conversation_id) is None:
+            return "No such conversation", 404
+        tweak = (form.get("tweak") or "").strip()
+        if tweak:
+            quart.current_app.tweaks[conversation_id] = tweak
+        else:
+            quart.current_app.tweaks.pop(conversation_id, None)
+        _LOGGER.info(f"Tweak conversation={conversation_id} chars={len(tweak)}")
+        return _see_other(f"/c/{conversation_id}")
+
     @app.post("/do-delete-conversation")
     async def do_delete_conversation():
         form = await quart.request.form
@@ -581,6 +617,7 @@ def register(app: quart.Quart):
             await quart.flash("This conversation has a fork. Delete the fork first.", "danger")
             return _see_other(f"/c/{conversation_id}")
         dbmod.db().c_delete_conversation.perform(conversation_id)
+        quart.current_app.tweaks.pop(conversation_id, None)
         _LOGGER.info(f"Deleted conversation={conversation_id}")
         return _see_other("/")
 
@@ -609,9 +646,9 @@ def register(app: quart.Quart):
                 seen_own_user = True
                 break
         raw_tail = int(cfg.compaction.raw_messages)
-        messages = conv.completion_messages(user_text, raw_tail=raw_tail)
+        messages = conv.completion_messages(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
         _LOGGER.info(
-            f"Send conversation={conversation_id} model={model_id} history={len(messages) - 2}"
+            f"Send conversation={conversation_id} model={model_id} history={_history_count(messages)}"
         )
         when = dbmod.now_local()
         dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when, None)
@@ -685,6 +722,7 @@ def register(app: quart.Quart):
             return _see_other(back)
         cut = conv.last_id()
         child = conv.fork(f"{conv.title} · {prompt.title}", prompt.title, prompt.text, cut)
+        _copy_tweak(conversation_id, child.id)
         _LOGGER.info(f"Fork conversation={conversation_id} child={child.id} cut={cut} prompt={name}")
         return _see_other(f"/c/{child.id}")
 
@@ -710,6 +748,7 @@ def register(app: quart.Quart):
         raw_tail = int(cfg.compaction.raw_messages)
         messages = conv.completion_messages(
             user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
+            tweak=_tweak(conversation_id),
         )
         title = f"{conv.title} · regen"[:200]
 
@@ -721,7 +760,7 @@ def register(app: quart.Quart):
         child = None
         _LOGGER.info(
             f"Regenerate conversation={conversation_id} message={message_id} "
-            f"cut={user_row.id} model={model_id} history={len(messages) - 2}"
+            f"cut={user_row.id} model={model_id} history={_history_count(messages)}"
         )
         try:
             child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
@@ -746,6 +785,7 @@ def register(app: quart.Quart):
                 )
             else:
                 conn.commit()
+                _copy_tweak(conversation_id, child.id)
                 _LOGGER.info(f"Regenerate committed child={child.id}")
         if err:
             await quart.flash(err, "danger")
@@ -788,7 +828,9 @@ def register(app: quart.Quart):
             return _see_other(back)
 
         raw_tail = int(cfg.compaction.raw_messages)
-        messages = conv.completion_messages(text, omit_from=message_id, raw_tail=raw_tail)
+        messages = conv.completion_messages(
+            text, omit_from=message_id, raw_tail=raw_tail, tweak=_tweak(conversation_id),
+        )
         # The child may snapshot a different prompt than the parent.
         messages[0]["content"] = prompt_text
         title = f"{conv.title} · edit"[:200]
@@ -800,7 +842,7 @@ def register(app: quart.Quart):
         edited_id = None
         _LOGGER.info(
             f"Edit conversation={conversation_id} message={message_id} "
-            f"cut={cut} model={model_id} prompt={choice} history={len(messages) - 2}"
+            f"cut={cut} model={model_id} prompt={choice} history={_history_count(messages)}"
         )
         try:
             child = conv.fork(title, prompt_name, prompt_text, cut)
@@ -829,6 +871,7 @@ def register(app: quart.Quart):
                 )
             else:
                 conn.commit()
+                _copy_tweak(conversation_id, child.id)
                 _LOGGER.info(f"Edit committed child={child.id}")
         if err:
             await quart.flash(err, "danger")
