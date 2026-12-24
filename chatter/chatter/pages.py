@@ -492,17 +492,24 @@ async def _compact_one(conv):
         else:
             conn.commit()
     folded = len(clump.null_ids) + 1
+    original = sum(len(row.content) for row in clump.exchanges if row.role == "assistant")
+    delta = _tokens(original - len(accepted.text))
+    if delta < 0:
+        saved = f"About {_n(-delta)} more tokens"
+    else:
+        saved = f"About {_n(delta)} fewer tokens"
     fresh = Conversation.load(conv.id)
     remaining = fresh.compaction_report(raw_tail, opening, clump_size).clumps_remaining
     _LOGGER.info(
         f"Compact committed conversation={conv.id} record={clump.record_id} "
-        f"folded={folded} remaining={remaining}"
+        f"folded={folded} saved_tokens={delta} remaining={remaining}"
     )
     return quart.jsonify(
         record_id=clump.record_id,
         folded=folded,
         duration=duration,
         remaining=remaining,
+        saved=saved,
     )
 
 

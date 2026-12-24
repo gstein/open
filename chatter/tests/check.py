@@ -865,6 +865,11 @@ async def test_do_compact():
             assert opened_body["folded"] == 2
             assert opened_body["remaining"] == 1
             assert opened_body["duration"] >= 0
+            delta = pages._tokens(len("a1") + len("a2") - len(first_text))
+            if delta < 0:
+                assert opened_body["saved"] == f"About {pages._n(-delta)} more tokens"
+            else:
+                assert opened_body["saved"] == f"About {pages._n(delta)} fewer tokens"
             request = seen[0]
             assert request["model"] == "~x-ai/grok-latest"
             assert request["response_format"] == {"type": "json_object"}

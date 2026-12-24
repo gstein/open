@@ -219,6 +219,7 @@
       line(
         "Message " + payload.record_id
         + " stored. Folded " + payload.folded
+        + ". " + payload.saved
         + ". " + payload.duration + " seconds. "
         + payload.remaining + " full clumps left."
       );
