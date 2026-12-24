@@ -28,80 +28,39 @@
 [end]
 <p id="compact-live" class="d-none" role="status"></p>
 <ul id="compact-log" class="mb-4"></ul>
-<p class="small text-muted">
-  [stats.model_label] ([stats.model_id]).
-  Compressor [stats.compressor].
-  Raw tail [stats.raw_messages].
-  Opening clump [stats.opening].
-  Later clumps [stats.clump].
-  L2 group [stats.l2_records].
-</p>
 
-<div class="row g-3 mb-4">
-  <div class="col-6 col-lg-3">
-    <div class="card h-100">
-      <div class="card-body">
-        <div class="text-muted small">Last measured</div>
-        <div class="fs-4">[stats.measured]</div>
-        <div class="small">prompt tokens on the last reply</div>
-      </div>
-    </div>
-  </div>
-  <div class="col-6 col-lg-3">
-    <div class="card h-100">
-      <div class="card-body">
-        <div class="text-muted small">Working window</div>
-        <div class="fs-4">[stats.window]</div>
-        <div class="small">[stats.headroom]</div>
-      </div>
-    </div>
-  </div>
-  <div class="col-6 col-lg-3">
-    <div class="card h-100">
-      <div class="card-body">
-        <div class="text-muted small">Will send</div>
-        <div class="fs-4">[stats.gathered_tokens]</div>
-        <div class="small">[stats.gathered_chars] characters, about this many tokens</div>
-      </div>
-    </div>
-  </div>
-  <div class="col-6 col-lg-3">
-    <div class="card h-100">
-      <div class="card-body">
-        <div class="text-muted small">Full clumps left</div>
-        <div class="fs-4">[stats.clumps_remaining]</div>
-        <div class="small">[stats.unfinished] assistant replies still raw outside the tail</div>
-      </div>
-    </div>
-  </div>
+<h2 class="h6 text-uppercase text-muted">Work</h2>
+<div class="table-responsive mb-3">
+  <table class="table table-sm align-middle">
+    <thead>
+      <tr>
+        <th>Work</th>
+        <th class="text-end">Saved so far</th>
+        <th class="text-end">Still available</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>First level</td>
+        <td class="text-end">[stats.l1_saved]</td>
+        <td class="text-end">[stats.l1_available] of assistant text</td>
+      </tr>
+      <tr>
+        <td>L2</td>
+        <td class="text-end">[stats.l2_saved]</td>
+        <td class="text-end">[stats.l2_available] of user lines and records</td>
+      </tr>
+    </tbody>
+  </table>
 </div>
-
-<h2 class="h6 text-uppercase text-muted">The log</h2>
-<div class="row g-3 mb-4">
-  <div class="col-md-6">
-    <div class="card h-100">
-      <div class="card-body">
-        <div class="fs-5 mb-2">[stats.messages] messages</div>
-        <div>[stats.users] user lines, [stats.user_chars] characters, about [stats.user_avg] each.</div>
-        <div>[stats.assistants] assistant replies, [stats.assistant_chars] characters, about [stats.assistant_avg] each.</div>
-        <div class="mt-2 small text-muted">[stats.own_messages] from this conversation. [stats.inherited_messages] inherited from a parent.</div>
-      </div>
-    </div>
-  </div>
-  <div class="col-md-6">
-    <div class="card h-100">
-      <div class="card-body">
-        <div class="fs-5 mb-2">Raw tail</div>
-        <div>[stats.tail_messages] messages stay raw, [stats.tail_assistants] of them assistant replies.</div>
-        <div>[stats.tail_chars] characters, about [stats.tail_tokens] tokens.</div>
-        <div class="mt-2 small text-muted">The tail is sent as written, even when a compact is stored on it.</div>
-      </div>
-    </div>
-  </div>
-</div>
+[if-any stats.l2_note]<p>[stats.l2_note]</p>[end]
+<p>[stats.projection]</p>
+[if-any stats.floor]<p>[stats.floor]</p>[end]
+<p class="small text-muted mb-4">Saved so far is the running total. Still available is what another run could remove. The first-level figure is the assistant text a full clump would fold, and it is gross. The L2 figure is the prefix a full group would take out, and it is gross until a stored L2 gives a ratio.</p>
 
 <h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
-<p class="small text-muted">No new user line. Four characters per token. A stored record is sent in place of that reply.</p>
+<p>Last reply: [stats.measured] prompt tokens. Window: [stats.window], [stats.headroom].</p>
+<p class="small text-muted">No new user line. Four characters per token. A stored record is sent in place of that reply. The tail is sent as written, even when a compact is stored on it.</p>
 <div class="table-responsive mb-4">
   <table class="table table-sm align-middle">
     <thead>
@@ -129,6 +88,16 @@
       </tr>
     </tbody>
   </table>
+</div>
+
+<h2 class="h6 text-uppercase text-muted">The log</h2>
+<div class="card mb-4">
+  <div class="card-body">
+    <div class="fs-5 mb-2">[stats.messages] messages</div>
+    <div>[stats.users] user lines, [stats.user_chars] characters, about [stats.user_avg] each.</div>
+    <div>[stats.assistants] assistant replies, [stats.assistant_chars] characters, about [stats.assistant_avg] each.</div>
+    <div class="mt-2 small text-muted">[stats.own_messages] from this conversation. [stats.inherited_messages] inherited from a parent.</div>
+  </div>
 </div>
 
 <h2 class="h6 text-uppercase text-muted">Compaction</h2>
@@ -163,38 +132,15 @@
   </div>
 </div>
 <p>[stats.next_line]</p>
-
-<h2 class="h6 text-uppercase text-muted">Reduction</h2>
-<p>[stats.projection]</p>
-[if-any stats.floor]<p>[stats.floor]</p>[end]
-<p>[stats.observed]</p>
-
-<h2 class="h6 text-uppercase text-muted mt-4">Work</h2>
-<div class="table-responsive mb-3">
-  <table class="table table-sm align-middle">
-    <thead>
-      <tr>
-        <th>Work</th>
-        <th class="text-end">Saved so far</th>
-        <th class="text-end">Still available</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>First level</td>
-        <td class="text-end">[stats.l1_saved]</td>
-        <td class="text-end">[stats.l1_available] of assistant text</td>
-      </tr>
-      <tr>
-        <td>L2</td>
-        <td class="text-end">[stats.l2_saved]</td>
-        <td class="text-end">[stats.l2_available] of user lines and records</td>
-      </tr>
-    </tbody>
-  </table>
-</div>
-[if-any stats.l2_note]<p>[stats.l2_note]</p>[end]
-<p class="small text-muted">Saved so far is the running total. Still available is what another run could remove. The first-level figure is the assistant text a full clump would fold, and it is gross. The L2 figure is the prefix a full group would take out, and it is gross until a stored L2 gives a ratio.</p>
+<p class="small text-muted">[stats.observed]</p>
+<p class="small text-muted mb-4">
+  [stats.model_label] ([stats.model_id]).
+  Compressor [stats.compressor].
+  Raw tail [stats.raw_messages].
+  Opening clump [stats.opening].
+  Later clumps [stats.clump].
+  L2 group [stats.l2_records].
+</p>
 
 [if-any stats.has_records]
 <details class="mb-4">
