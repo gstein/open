@@ -556,6 +556,22 @@ async def test_json_object():
     assert "temperature" not in seen[1]
 
 
+async def test_transport_failure():
+    """An empty transport error still names its class, in the flash and the log."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("") from TimeoutError()
+
+    try:
+        await openrouter.complete(
+            cfg(), "m", [{"role": "user", "content": "hi"}],
+            transport=httpx.MockTransport(handler),
+        )
+    except openrouter.OpenRouterError as e:
+        assert str(e) == "OpenRouter request failed: ConnectTimeout from TimeoutError"
+    else:
+        raise AssertionError("a transport failure should raise")
+
+
 def _l2(**fields):
     body = {
         "present": ["ann"],
@@ -1517,6 +1533,7 @@ def main():
     test_compaction_report()
     test_l2_gather()
     asyncio.run(test_json_object())
+    asyncio.run(test_transport_failure())
     asyncio.run(test_flow())
     asyncio.run(test_compaction_button())
     asyncio.run(test_do_compact())

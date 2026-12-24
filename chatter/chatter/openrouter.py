@@ -20,6 +20,26 @@ class OpenRouterError(Exception):
     """The provider answered, but not with assistant text."""
 
 
+def _failure_text(exc):
+    """Class names, and any message, along the cause chain.
+
+    A transport error often carries an empty string. The useful bit is the
+    class name of this error and of the anyio or timeout error under it.
+    """
+    parts = []
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        name = type(current).__name__
+        text = str(current).strip()
+        piece = f"{name}: {text}" if text and text != name else name
+        if not parts or parts[-1] != piece:
+            parts.append(piece)
+        current = current.__cause__
+    return " from ".join(parts)
+
+
 async def complete(cfg, model: str, messages: list[dict], *, json_object=False, transport=None) -> Box:
     """POST messages to OpenRouter. Returns Box(text, model, prompt_tokens).
 
@@ -55,7 +75,9 @@ async def complete(cfg, model: str, messages: list[dict], *, json_object=False, 
         status = e.response.status_code if e.response is not None else "unknown"
         raise OpenRouterError(f"OpenRouter returned HTTP {status}: {detail}") from e
     except httpx.HTTPError as e:
-        raise OpenRouterError(f"OpenRouter request failed: {e}") from e
+        detail = _failure_text(e)
+        _LOGGER.warning(f"OpenRouter transport failed: {detail}")
+        raise OpenRouterError(f"OpenRouter request failed: {detail}") from e
     if "choices" not in data:
         raise OpenRouterError(f"OpenRouter returned no choices: {data.get('error') or data}")
     content = data["choices"][0]["message"]["content"]
