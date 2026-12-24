@@ -1,6 +1,7 @@
 """Quart routes. GET renders ezt. POST /do-* mutates, then 303 See Other.
 
 /do-extract renders the page. /do-compact returns JSON for one clump.
+/do-l2-compact returns JSON for one L2 span.
 """
 
 from __future__ import annotations
@@ -59,6 +60,8 @@ def validate_cfg(cfg):
         raise SystemExit("config.yaml compaction.opening_assistants must be at least 1")
     if int(cfg.compaction.clump_assistants) < 1:
         raise SystemExit("config.yaml compaction.clump_assistants must be at least 1")
+    if int(cfg.compaction.l2_records) < 1:
+        raise SystemExit("config.yaml compaction.l2_records must be at least 1")
 
 
 def _see_other(path: str):
@@ -154,8 +157,8 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     """Hover text when compaction is warranted, else None.
 
     The selected chat model has a working_tokens limit, the latest
-    assistant prompt count has reached it, and a full clump is waiting
-    outside the raw tail. The text names both numbers.
+    assistant prompt count has reached it, and a full clump or a full L2
+    group is waiting outside the raw tail. The text names both numbers.
     """
     model = _model(cfg, model_id)
     if model is None or prompt_tokens is None:
@@ -163,11 +166,14 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     limit = model.get("working_tokens")
     if not limit or int(prompt_tokens) < int(limit):
         return None
-    if conv.next_clump(
-        int(cfg.compaction.raw_messages),
+    raw_tail = int(cfg.compaction.raw_messages)
+    clump_waiting = conv.next_clump(
+        raw_tail,
         int(cfg.compaction.opening_assistants),
         int(cfg.compaction.clump_assistants),
-    ) is None:
+    ) is not None
+    l2_waiting = conv.next_l2(raw_tail, int(cfg.compaction.l2_records)) is not None
+    if not clump_waiting and not l2_waiting:
         return None
     return (
         f"The last reply used {int(prompt_tokens)} prompt tokens. "
@@ -186,6 +192,13 @@ def _n(number):
 
 def _tokens(chars):
     return round(chars / CHARS_PER_TOKEN)
+
+
+def _saved_phrase(delta):
+    """Approximate token change. Negative means the stored object is larger."""
+    if delta < 0:
+        return f"About {_n(-delta)} more tokens"
+    return f"About {_n(delta)} fewer tokens"
 
 
 def _compact_status(report, limit):
@@ -212,6 +225,11 @@ def _compact_status(report, limit):
         rest = "An earlier reply is still empty while a later one is already stored."
     else:
         rest = "Nothing outside the raw tail is waiting."
+    if report.l2_groups_remaining:
+        noun = "span" if report.l2_groups_remaining == 1 else "spans"
+        rest += f" {_n(report.l2_groups_remaining)} full L2 {noun} can run."
+    elif report.l2_state == "hole":
+        rest += " An L2 span is blocked by a raw reply."
     return f"{window} {rest}"
 
 
@@ -298,12 +316,37 @@ def _compact_floor(report):
     )
 
 
+def _l2_note(report):
+    """A ratio sentence once an L2 exists. Until then the gross size is not guessed."""
+    if report.l2_anchors == 0 and report.l2_available_chars:
+        return (
+            "No stored L2 yet, so the available figure is the size of that prefix. "
+            "The object that would replace it is not guessed."
+        )
+    if report.l2_anchors == 0 or report.l2_omitted_chars == 0:
+        return None
+    percent = 100 * report.l2_chars / report.l2_omitted_chars
+    sentence = (
+        f"Stored L2 objects are {percent:.1f}% of the user lines and records they replaced "
+        f"({_n(report.l2_chars)} of {_n(report.l2_omitted_chars)} characters)."
+    )
+    if report.l2_available_chars == 0:
+        return sentence + " No full L2 group is left to estimate."
+    projected = round(report.l2_available_chars * report.l2_chars / report.l2_omitted_chars)
+    return (
+        sentence
+        + f" At that ratio, the {_n(report.l2_available_chars)} characters still available"
+        + f" would become about {_n(projected)} characters."
+    )
+
+
 def _render_compact(conv):
     cfg = _cfg()
     report = conv.compaction_report(
         int(cfg.compaction.raw_messages),
         int(cfg.compaction.opening_assistants),
         int(cfg.compaction.clump_assistants),
+        int(cfg.compaction.l2_records),
     )
     model_id = report.model_id or str(cfg.models[0].id).strip()
     model = _model(cfg, model_id)
@@ -321,6 +364,16 @@ def _render_compact(conv):
             original=_n(clump.original_chars),
             record=_n(clump.record_chars),
             percent=percent,
+        ))
+    spans = []
+    for span in report.l2_spans:
+        spans.append(Box(
+            anchor_id=span.anchor_id,
+            records=_n(span.records),
+            users=_n(span.users),
+            omitted=_n(span.omitted_chars),
+            l2=_n(span.l2_chars),
+            sent="no" if span.in_tail else "yes",
         ))
     measured = _n(int(report.measured)) if report.measured else "none"
     window = _n(int(limit)) if limit else "not set"
@@ -346,6 +399,7 @@ def _render_compact(conv):
         raw_messages=_n(int(cfg.compaction.raw_messages)),
         opening=_n(int(cfg.compaction.opening_assistants)),
         clump=_n(int(cfg.compaction.clump_assistants)),
+        l2_records=_n(int(cfg.compaction.l2_records)),
         measured=measured,
         window=window,
         headroom=headroom,
@@ -371,6 +425,15 @@ def _render_compact(conv):
         record_messages=_n(report.record_messages),
         sent_record_chars=_n(report.sent_record_chars),
         sent_record_tokens=_n(_tokens(report.sent_record_chars)),
+        l2_anchors=_n(report.l2_anchors),
+        l2_chars=_n(report.l2_chars),
+        l2_tokens=_n(_tokens(report.l2_chars)),
+        covered_messages=_n(report.covered_messages),
+        covered_chars=_n(report.covered_chars),
+        l1_saved=_saved_phrase(_tokens(report.replaced_chars - report.record_chars)),
+        l1_available=f"{_n(_tokens(report.full_chars))} tokens",
+        l2_saved=_saved_phrase(_tokens(report.l2_saved_chars)),
+        l2_available=f"{_n(_tokens(report.l2_available_chars))} tokens",
         prompt_tokens_est=_n(_tokens(report.prompt_chars)),
         skipped_nulls=_n(report.skipped_nulls),
         skipped_chars=_n(report.skipped_chars),
@@ -391,7 +454,12 @@ def _render_compact(conv):
         floor=_compact_floor(report),
         has_records=ezt.boolean(report.clumps),
         clumps=clumps,
+        has_l2=ezt.boolean(report.l2_spans),
+        spans=spans,
+        l2_note=_l2_note(report),
         can_run=ezt.boolean(report.state == "ready"),
+        can_l2=ezt.boolean(report.l2_groups_remaining),
+        idle=ezt.boolean(report.state != "ready" and not report.l2_groups_remaining),
     )
     page = _page(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
     return _render("compact.ezt", page)
@@ -494,10 +562,7 @@ async def _compact_one(conv):
     folded = len(clump.null_ids) + 1
     original = sum(len(row.content) for row in clump.exchanges if row.role == "assistant")
     delta = _tokens(original - len(accepted.text))
-    if delta < 0:
-        saved = f"About {_n(-delta)} more tokens"
-    else:
-        saved = f"About {_n(delta)} fewer tokens"
+    saved = _saved_phrase(delta)
     fresh = Conversation.load(conv.id)
     remaining = fresh.compaction_report(raw_tail, opening, clump_size).clumps_remaining
     _LOGGER.info(
@@ -507,6 +572,75 @@ async def _compact_one(conv):
     return quart.jsonify(
         record_id=clump.record_id,
         folded=folded,
+        duration=duration,
+        remaining=remaining,
+        saved=saved,
+    )
+
+
+async def _l2_one(conv):
+    """Compact one L2 span. The model call stays outside the write transaction."""
+    cfg = _cfg()
+    raw_tail = int(cfg.compaction.raw_messages)
+    l2_records = int(cfg.compaction.l2_records)
+    group = conv.next_l2(raw_tail, l2_records)
+    if group is None:
+        return quart.jsonify(reason="nothing waiting")
+    try:
+        system = prompts.load_named(_prompts_dir(), "_L2_compress.md")
+    except prompts.OperatorPromptError as e:
+        return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
+    messages = compact.l2_messages(system, group)
+    model = str(cfg.compaction.model).strip()
+    transport = getattr(quart.current_app, "http_transport", None)
+    _LOGGER.info(
+        f"L2 conversation={conv.id} anchor={group.anchor_id} model={model} "
+        f"lines={len(group.exchanges)}"
+    )
+    started = time.perf_counter()
+    try:
+        result = await openrouter.complete(
+            cfg, model, messages, json_object=True, transport=transport,
+        )
+    except openrouter.MissingKey as e:
+        return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
+    except openrouter.OpenRouterError as e:
+        return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
+    duration = round(time.perf_counter() - started, 3)
+    accepted = compact.accept_l2(result.text)
+    if "reason" in accepted:
+        return quart.jsonify(anchor_id=group.anchor_id, reason=accepted.reason)
+    conn = dbmod.db().conn
+    conn.execute("BEGIN")
+    err = None
+    try:
+        dbmod.db().c_set_l2.perform(accepted.text, group.anchor_id)
+    except Exception:
+        err = "failed"
+        raise
+    finally:
+        if err:
+            conn.rollback()
+            _LOGGER.info(
+                f"L2 rolled back conversation={conv.id} anchor={group.anchor_id}"
+            )
+        else:
+            conn.commit()
+    delta = _tokens(group.gross_chars - len(accepted.text))
+    saved = _saved_phrase(delta)
+    fresh = Conversation.load(conv.id)
+    remaining = fresh.compaction_report(
+        raw_tail,
+        int(cfg.compaction.opening_assistants),
+        int(cfg.compaction.clump_assistants),
+        l2_records,
+    ).l2_groups_remaining
+    _LOGGER.info(
+        f"L2 committed conversation={conv.id} anchor={group.anchor_id} "
+        f"saved_tokens={delta} remaining={remaining}"
+    )
+    return quart.jsonify(
+        anchor_id=group.anchor_id,
         duration=duration,
         remaining=remaining,
         saved=saved,
@@ -571,6 +705,22 @@ def register(app: quart.Quart):
         running.add(conversation_id)
         try:
             return await _compact_one(conv)
+        finally:
+            running.discard(conversation_id)
+
+    @app.post("/do-l2-compact")
+    async def do_l2_compact():
+        form = await quart.request.form
+        conversation_id = int(form.get("conversation_id") or 0)
+        conv = Conversation.load(conversation_id)
+        if conv is None:
+            return "No such conversation", 404
+        running = quart.current_app.compacting
+        if conversation_id in running:
+            return quart.jsonify(reason="already running"), 409
+        running.add(conversation_id)
+        try:
+            return await _l2_one(conv)
         finally:
             running.discard(conversation_id)
 

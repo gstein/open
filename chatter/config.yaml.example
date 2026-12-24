@@ -44,3 +44,6 @@ compaction:
   clump_assistants: 5
   # Alias. Redirects to the current Grok, which accepts a response schema.
   model: "~x-ai/grok-latest"
+  # First-level records in one L2 span. The object is stored on the last
+  # of them. The prompt is prompts/_L2_compress.md and is not named here.
+  l2_records: 10

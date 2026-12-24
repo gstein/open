@@ -12,10 +12,13 @@
    Deleting a parent does not delete a child.
 
    compact is the object written for an assistant reply, when a pass has
-   run. Empty means the reply is still raw. prompt_tokens is the prompt
-   count from the completion that wrote that reply. User rows leave it empty.
-   Both stay on the shared message, so every conversation that includes
-   the row can see them. Gather still chooses raw or compact per conversation.
+   run. Empty means the reply is still raw. l2 is the later object that
+   replaces a span of those records and the user lines among them. Empty
+   means that span has not been folded. prompt_tokens is the prompt count
+   from the completion that wrote that reply. User rows leave both empty.
+   All three stay on the shared message, so every conversation that
+   includes the row can see them. Gather still chooses raw, compact, or
+   l2 per conversation.
 */
 
 PRAGMA foreign_keys = ON;
@@ -38,5 +41,6 @@ CREATE TABLE IF NOT EXISTS messages (
     model TEXT,
     created_at TEXT NOT NULL,
     compact TEXT,
+    l2 TEXT,
     prompt_tokens INTEGER
 );

@@ -18,6 +18,7 @@ chatter:
     INSERT INTO messages (conversation_id, role, content, model, created_at, prompt_tokens)
     VALUES (?, ?, ?, ?, ?, ?)
   c_set_compact: UPDATE messages SET compact = ? WHERE id = ?
+  c_set_l2: UPDATE messages SET l2 = ? WHERE id = ?
   q_messages: |
     SELECT * FROM messages
     WHERE conversation_id = ?

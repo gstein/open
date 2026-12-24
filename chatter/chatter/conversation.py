@@ -64,6 +64,78 @@ def _clump_run(eligible, opening_assistants, clump_assistants):
     return "ready", run, stored_after, need, kind
 
 
+def _l2_plan(rows, cut, l2_records):
+    """Full L2 groups waiting after the newest stored anchor, oldest first.
+
+    A record at or before that anchor already belongs to a span, even when
+    its own l2 is empty. The next group starts after the anchor, so it does
+    not skip one to take later records and it does not start in front of one.
+    An anchor inside the raw tail still counts: nothing outside the tail is
+    after it. A still-raw assistant inside a span stops the walk. A short
+    remainder is not a group.
+
+    Returns the groups and a state: ready, short, hole, or done. Each group
+    is Box(previous_l2, exchanges, anchor_id, gross_chars). previous_l2 is
+    the stored text on the first group only. Later groups are a size, not a
+    call, because their previous object does not exist until the first write.
+    exchanges are the user lines and the first-level records in the span.
+    gross_chars is the user text plus those records, which is what would
+    leave the chat request.
+    """
+    if l2_records < 1:
+        raise ValueError("l2 size must be at least 1")
+    boundary = -1
+    previous_l2 = None
+    for i, row in enumerate(rows):
+        if row.role == "assistant" and row.l2:
+            boundary = i
+            previous_l2 = row.l2
+    candidates = []
+    for i in range(cut):
+        row = rows[i]
+        if i <= boundary:
+            continue
+        if row.role == "assistant" and row.compact and row.compact != "null":
+            candidates.append(i)
+    groups = []
+    blocked = False
+    offset = 0
+    while offset + l2_records <= len(candidates):
+        anchor_i = candidates[offset + l2_records - 1]
+        span = rows[boundary + 1:anchor_i + 1]
+        if any(item.role == "assistant" and not item.compact for item in span):
+            blocked = True
+            break
+        exchanges = []
+        gross = 0
+        for item in span:
+            if item.role == "user":
+                exchanges.append(Box(id=item.id, role="user", content=item.content))
+                gross += len(item.content)
+            elif item.role == "assistant" and item.compact and item.compact != "null":
+                exchanges.append(Box(id=item.id, role="assistant", content=item.compact))
+                gross += len(item.compact)
+        groups.append(Box(
+            previous_l2=previous_l2,
+            exchanges=exchanges,
+            anchor_id=rows[anchor_i].id,
+            gross_chars=gross,
+        ))
+        # The next size starts after this anchor. Its text is not stored yet.
+        previous_l2 = None
+        boundary = anchor_i
+        offset += l2_records
+    if groups:
+        state = "ready"
+    elif blocked:
+        state = "hole"
+    elif candidates:
+        state = "short"
+    else:
+        state = "done"
+    return groups, state
+
+
 def _completion_text(row):
     """Text an older assistant row contributes to a chat completion.
 
@@ -204,17 +276,28 @@ class Conversation:
 
         The system message is this conversation's stored prompt. omit_from
         drops that row and every newer row, then the tail is counted on what
-        remains. The last raw_tail stored messages use content. Older
-        assistant rows use compact when it is set, and content when it is
-        not. The text null adds nothing. User rows use content. A tweak, when
-        set, is a second system message after that log and before the new
-        user line. user_text is appended last, so it does not push a stored
-        message into the compacted prefix.
+        remains. The last raw_tail stored messages use content, even when an
+        L2 sits on one of them. Older than that, walk back through user lines,
+        first-level records, and assistant text still raw, skipping the text
+        null, until the newest L2 anchor outside the tail. From that anchor
+        to the origin, only the L2 objects are sent. The request is that
+        selection oldest first. A tweak, when set, is a second system message
+        after that log and before the new user line. user_text is appended
+        last, so it does not push a stored message into the compacted prefix.
         """
         rows = self._rows_oldest_first(omit_from)
         older_count = max(0, len(rows) - raw_tail)
+        anchor_at = None
+        for i in range(older_count):
+            row = rows[i]
+            if row.role == "assistant" and row.l2:
+                anchor_at = i
         messages = [{"role": "system", "content": self.prompt_text}]
         for i, row in enumerate(rows):
+            if anchor_at is not None and i <= anchor_at:
+                if row.role == "assistant" and row.l2:
+                    messages.append({"role": "assistant", "content": row.l2})
+                continue
             if i < older_count:
                 text = _completion_text(row)
                 if text is None:
@@ -303,14 +386,32 @@ class Conversation:
             record_id=assistants[-1].id,
         )
 
-    def compaction_report(self, raw_tail, opening_assistants, clump_assistants):
+    def next_l2(self, raw_tail, l2_records):
+        """The next unfinished L2 group outside the raw tail, or None.
+
+        A group is l2_records first-level records after the newest stored
+        anchor. A short remainder waits. A still-raw assistant inside the
+        span returns None, and a later group is not considered. This method
+        does not call a model and does not write the column.
+
+        Returns the first group from _l2_plan.
+        """
+        rows = list(self._rows_oldest_first())
+        cut = max(0, len(rows) - raw_tail)
+        groups, _state = _l2_plan(rows, cut, l2_records)
+        if not groups:
+            return None
+        return groups[0]
+
+    def compaction_report(self, raw_tail, opening_assistants, clump_assistants, l2_records=10):
         """Counts for the compaction dashboard. Does not call a model or write.
 
         Token estimates are not made here. The page divides character totals
         by four. State is ready, short, blocked, hole, or done, matching
         next_clump: a full clump is ready, a short remainder waits, nulls
         with no record are blocked, and a stored compact inside the next
-        clump is a hole.
+        clump is a hole. l2_state matches next_l2 the same way. Lines an L2
+        span covers are not part of what the next completion would send.
         """
         if opening_assistants < 1 or clump_assistants < 1:
             raise ValueError("clump sizes must be at least 1")
@@ -341,15 +442,40 @@ class Conversation:
         if measured_at is not None:
             raw_before = len(self.prompt_text) + sum(len(row.content) for row in rows[:measured_at])
 
+        anchor_at = None
+        for i in range(cut):
+            row = rows[i]
+            if row.role == "assistant" and row.l2:
+                anchor_at = i
+
         before_users = before_user_chars = 0
         before_raw = before_raw_chars = 0
         record_messages = sent_record = skipped_nulls = skipped_chars = 0
+        l2_anchors = l2_chars = covered_messages = covered_chars = l2_omitted = 0
         for i, row in enumerate(rows):
             if i >= cut:
                 break
+            covered = anchor_at is not None and i <= anchor_at
             if row.role == "assistant" and row.compact == "null":
                 skipped_nulls += 1
                 skipped_chars += len(row.content)
+            elif covered and row.role == "assistant" and row.l2:
+                l2_anchors += 1
+                l2_chars += len(row.l2)
+                if row.compact and row.compact != "null":
+                    l2_omitted += len(row.compact)
+            elif covered and row.role == "user":
+                covered_messages += 1
+                covered_chars += len(row.content)
+                l2_omitted += len(row.content)
+            elif covered and row.role == "assistant" and row.compact:
+                covered_messages += 1
+                covered_chars += len(row.compact)
+                l2_omitted += len(row.compact)
+            elif covered and row.role == "assistant":
+                covered_messages += 1
+                covered_chars += len(row.content)
+                l2_omitted += len(row.content)
             elif row.role == "assistant" and row.compact:
                 record_messages += 1
                 sent_record += len(row.compact)
@@ -361,10 +487,12 @@ class Conversation:
                 before_raw_chars += len(row.content)
         tail = rows[cut:]
         tail_chars = sum(len(row.content) for row in tail)
-        gathered_messages = 1 + before_users + before_raw + record_messages + len(tail)
+        gathered_messages = (
+            1 + before_users + before_raw + record_messages + l2_anchors + len(tail)
+        )
         gathered = (
             len(self.prompt_text) + before_user_chars + before_raw_chars
-            + sent_record + tail_chars
+            + sent_record + l2_chars + tail_chars
         )
 
         eligible = [row for row in rows[:cut] if row.role == "assistant"]
@@ -389,6 +517,29 @@ class Conversation:
         state, run, stored_after, next_need, next_kind = _clump_run(
             eligible, opening_assistants, clump_assistants,
         )
+        l2_groups, l2_state = _l2_plan(rows, cut, l2_records)
+        spans = []
+        previous = -1
+        for i, row in enumerate(rows):
+            if row.role != "assistant" or not row.l2:
+                continue
+            users_n = records_n = omitted = 0
+            for item in rows[previous + 1:i + 1]:
+                if item.role == "user":
+                    users_n += 1
+                    omitted += len(item.content)
+                elif item.role == "assistant" and item.compact and item.compact != "null":
+                    records_n += 1
+                    omitted += len(item.compact)
+            spans.append(Box(
+                anchor_id=row.id,
+                users=users_n,
+                records=records_n,
+                omitted_chars=omitted,
+                l2_chars=len(row.l2),
+                in_tail=i >= cut,
+            ))
+            previous = i
         if len(run) >= next_need and next_need:
             full = run[:next_need]
             rest = run[next_need:]
@@ -446,6 +597,16 @@ class Conversation:
             next_kind=next_kind,
             next_record_id=next_record_id,
             stored_after=stored_after,
+            l2_anchors=l2_anchors,
+            l2_chars=l2_chars,
+            l2_saved_chars=l2_omitted - l2_chars,
+            l2_omitted_chars=l2_omitted,
+            covered_messages=covered_messages,
+            covered_chars=covered_chars,
+            l2_state=l2_state,
+            l2_groups_remaining=len(l2_groups),
+            l2_available_chars=sum(group.gross_chars for group in l2_groups),
+            l2_spans=spans,
         )
 
     def fork(self, title, prompt_name, prompt_text, cut):

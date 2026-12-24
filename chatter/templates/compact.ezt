@@ -15,7 +15,15 @@
           data-conversation="[conv.id]">Compact one clump</button>
 </p>
 <p class="small text-muted">Each click compacts one clump. Click again for the next. Reload to refresh the counts.</p>
-[else]
+[end]
+[if-any stats.can_l2]
+<p>
+  <button type="button" class="btn btn-primary btn-sm" id="l2-start"
+          data-conversation="[conv.id]">Compact one L2</button>
+</p>
+<p class="small text-muted">Each click compacts one span. Click again for the next. Reload to refresh the counts.</p>
+[end]
+[if-any stats.idle]
 <p class="small text-muted">No full clump is ready, so this page has nothing to run.</p>
 [end]
 <p id="compact-live" class="d-none" role="status"></p>
@@ -26,6 +34,7 @@
   Raw tail [stats.raw_messages].
   Opening clump [stats.opening].
   Later clumps [stats.clump].
+  L2 group [stats.l2_records].
 </p>
 
 <div class="row g-3 mb-4">
@@ -103,6 +112,7 @@
       <tr><td>User lines, before the tail</td><td class="text-end">[stats.before_user_messages]</td><td class="text-end">[stats.before_user_chars]</td><td class="text-end">[stats.before_user_tokens]</td></tr>
       <tr><td>Assistant text still raw, before the tail</td><td class="text-end">[stats.before_raw_messages]</td><td class="text-end">[stats.before_raw_chars]</td><td class="text-end">[stats.before_raw_tokens]</td></tr>
       <tr><td>Stored records, compacted assistant replies</td><td class="text-end">[stats.record_messages]</td><td class="text-end">[stats.sent_record_chars]</td><td class="text-end">[stats.sent_record_tokens]</td></tr>
+      <tr><td>L2 spans</td><td class="text-end">[stats.l2_anchors]</td><td class="text-end">[stats.l2_chars]</td><td class="text-end">[stats.l2_tokens]</td></tr>
       <tr><td>Raw tail, [stats.tail_assistants] assistant and [stats.tail_users] user messages</td><td class="text-end">[stats.tail_messages]</td><td class="text-end">[stats.tail_chars]</td><td class="text-end">[stats.tail_tokens]</td></tr>
       <tr><th>Will send</th><th class="text-end">[stats.gathered_messages]</th><th class="text-end">[stats.gathered_chars]</th><th class="text-end">[stats.gathered_tokens]</th></tr>
       <tr class="text-muted">
@@ -110,6 +120,12 @@
         <td class="text-end" style="padding-top: 1.25rem">[stats.skipped_nulls]</td>
         <td class="text-end" style="padding-top: 1.25rem">[stats.skipped_chars]</td>
         <td class="text-end" style="padding-top: 1.25rem">0</td>
+      </tr>
+      <tr class="text-muted">
+        <td>Covered by an L2, omitted</td>
+        <td class="text-end">[stats.covered_messages]</td>
+        <td class="text-end">[stats.covered_chars]</td>
+        <td class="text-end">0</td>
       </tr>
     </tbody>
   </table>
@@ -153,39 +169,101 @@
 [if-any stats.floor]<p>[stats.floor]</p>[end]
 <p>[stats.observed]</p>
 
-[if-any stats.has_records]
-<h2 class="h6 text-uppercase text-muted mt-4">Finished clumps</h2>
-<div class="table-responsive mb-4">
+<h2 class="h6 text-uppercase text-muted mt-4">Work</h2>
+<div class="table-responsive mb-3">
   <table class="table table-sm align-middle">
     <thead>
       <tr>
-        <th>Record on message</th>
-        <th class="text-end">Replies folded</th>
-        <th class="text-end">Assistant characters</th>
-        <th class="text-end">Record characters</th>
-        <th class="text-end">Record / text</th>
+        <th>Work</th>
+        <th class="text-end">Saved so far</th>
+        <th class="text-end">Still available</th>
       </tr>
     </thead>
     <tbody>
-[for stats.clumps]
       <tr>
-        <td>[stats.clumps.record_id]</td>
-        <td class="text-end">[stats.clumps.folded]</td>
-        <td class="text-end">[stats.clumps.original]</td>
-        <td class="text-end">[stats.clumps.record]</td>
-        <td class="text-end">[stats.clumps.percent]</td>
+        <td>First level</td>
+        <td class="text-end">[stats.l1_saved]</td>
+        <td class="text-end">[stats.l1_available] of assistant text</td>
       </tr>
-[end]
+      <tr>
+        <td>L2</td>
+        <td class="text-end">[stats.l2_saved]</td>
+        <td class="text-end">[stats.l2_available] of user lines and records</td>
+      </tr>
     </tbody>
   </table>
 </div>
+[if-any stats.l2_note]<p>[stats.l2_note]</p>[end]
+<p class="small text-muted">Saved so far is the running total. Still available is what another run could remove. The first-level figure is the assistant text a full clump would fold, and it is gross. The L2 figure is the prefix a full group would take out, and it is gross until a stored L2 gives a ratio.</p>
+
+[if-any stats.has_records]
+<details class="mb-4">
+  <summary class="h6 text-uppercase text-muted">Finished clumps</summary>
+  <div class="table-responsive mt-2">
+    <table class="table table-sm align-middle">
+      <thead>
+        <tr>
+          <th>Record on message</th>
+          <th class="text-end">Replies folded</th>
+          <th class="text-end">Assistant characters</th>
+          <th class="text-end">Record characters</th>
+          <th class="text-end">Record / text</th>
+        </tr>
+      </thead>
+      <tbody>
+[for stats.clumps]
+        <tr>
+          <td>[stats.clumps.record_id]</td>
+          <td class="text-end">[stats.clumps.folded]</td>
+          <td class="text-end">[stats.clumps.original]</td>
+          <td class="text-end">[stats.clumps.record]</td>
+          <td class="text-end">[stats.clumps.percent]</td>
+        </tr>
+[end]
+      </tbody>
+    </table>
+  </div>
+</details>
+[end]
+
+[if-any stats.has_l2]
+<details class="mb-4">
+  <summary class="h6 text-uppercase text-muted">L2 spans</summary>
+  <div class="table-responsive mt-2">
+    <table class="table table-sm align-middle">
+      <thead>
+        <tr>
+          <th>Anchor on message</th>
+          <th class="text-end">Records</th>
+          <th class="text-end">User lines</th>
+          <th class="text-end">Omitted characters</th>
+          <th class="text-end">L2 characters</th>
+          <th class="text-end">Sent</th>
+        </tr>
+      </thead>
+      <tbody>
+[for stats.spans]
+        <tr>
+          <td>[stats.spans.anchor_id]</td>
+          <td class="text-end">[stats.spans.records]</td>
+          <td class="text-end">[stats.spans.users]</td>
+          <td class="text-end">[stats.spans.omitted]</td>
+          <td class="text-end">[stats.spans.l2]</td>
+          <td class="text-end">[stats.spans.sent]</td>
+        </tr>
+[end]
+      </tbody>
+    </table>
+  </div>
+</details>
 [end]
 
 <script>
 // EZT parses an opening square bracket, so this script avoids them.
 (function () {
   var start = document.getElementById("compact-start");
-  if (!start) {
+  var l2 = document.getElementById("l2-start");
+  if (!start && !l2) {
     return;
   }
   var live = document.getElementById("compact-live");
@@ -199,40 +277,60 @@
     item.textContent = text;
     log.appendChild(item);
   }
-
-  start.addEventListener("click", function () {
-    start.disabled = true;
-    show(live);
-    live.textContent = "Compacting.";
-    var body = new FormData();
-    body.append("conversation_id", start.dataset.conversation);
-    fetch("/do-compact", {method: "POST", body: body}).then(function (response) {
-      return response.json();
-    }).then(function (payload) {
-      if (payload.reason) {
-        if (payload.record_id) {
-          line("Message " + payload.record_id + " was not stored. " + payload.reason);
-        }
-        live.textContent = payload.reason;
-        return;
+  function watch(button, path, busy, finish) {
+    button.addEventListener("click", function () {
+      if (start) {
+        start.disabled = true;
       }
-      line(
-        "Message " + payload.record_id
+      if (l2) {
+        l2.disabled = true;
+      }
+      show(live);
+      live.textContent = busy;
+      var body = new FormData();
+      body.append("conversation_id", button.dataset.conversation);
+      fetch(path, {method: "POST", body: body}).then(function (response) {
+        return response.json();
+      }).then(function (payload) {
+        if (payload.reason) {
+          if (payload.record_id) {
+            line("Message " + payload.record_id + " was not stored. " + payload.reason);
+          }
+          if (payload.anchor_id) {
+            line("Message " + payload.anchor_id + " was not stored. " + payload.reason);
+          }
+          live.textContent = payload.reason;
+          return;
+        }
+        line(finish(payload));
+        if (payload.remaining) {
+          button.disabled = false;
+          live.textContent = "Click again for the next. Reload to refresh the counts.";
+          return;
+        }
+        live.textContent = "Nothing further is waiting. Reload to see the column.";
+      }).catch(function () {
+        live.textContent = "The request failed. Reload to see the column.";
+      });
+    });
+  }
+  if (start) {
+    watch(start, "/do-compact", "Compacting.", function (payload) {
+      return "Message " + payload.record_id
         + " stored. Folded " + payload.folded
         + ". " + payload.saved
         + ". " + payload.duration + " seconds. "
-        + payload.remaining + " full clumps left."
-      );
-      if (payload.remaining) {
-        start.disabled = false;
-        live.textContent = "Click again for the next clump. Reload to refresh the counts.";
-        return;
-      }
-      live.textContent = "No full clump is left. Reload to see the column.";
-    }).catch(function () {
-      live.textContent = "The request failed. Reload to see the column.";
+        + payload.remaining + " full clumps left.";
     });
-  });
+  }
+  if (l2) {
+    watch(l2, "/do-l2-compact", "Compacting one span.", function (payload) {
+      return "Message " + payload.anchor_id
+        + " stored. " + payload.saved
+        + ". " + payload.duration + " seconds. "
+        + payload.remaining + " full spans left.";
+    });
+  }
 })();
 </script>
 

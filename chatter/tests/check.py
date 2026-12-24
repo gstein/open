@@ -50,6 +50,7 @@ def cfg():
             opening_assistants=10,
             clump_assistants=5,
             model="~x-ai/grok-latest",
+            l2_records=10,
         ),
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
@@ -60,6 +61,14 @@ def cfg():
 
 def test_validate():
     pages.validate_cfg(cfg())
+    bad = cfg()
+    bad.compaction.l2_records = 0
+    try:
+        pages.validate_cfg(bad)
+    except SystemExit as e:
+        assert "l2_records" in str(e)
+    else:
+        raise AssertionError("l2_records below 1 should fail")
 
 
 def test_load_prompts():
@@ -547,6 +556,19 @@ async def test_json_object():
     assert "temperature" not in seen[1]
 
 
+def _l2(**fields):
+    body = {
+        "present": ["ann"],
+        "where": "kitchen",
+        "characters": ["ann"],
+        "locations": ["kitchen"],
+        "changed": ["sat down"],
+        "residue": ["owes a favor"],
+    }
+    body.update(fields)
+    return json.dumps(body)
+
+
 def _record(**fields):
     body = {
         "present": ["ann"],
@@ -588,6 +610,34 @@ def test_clump_request():
     assert list(later_body) == ["previous_record", "exchanges"]
 
 
+def test_l2_request():
+    """The L2 request omits an opening object and embeds records, not their text."""
+    opening = Box(
+        previous_l2=None,
+        exchanges=[
+            Box(id=1, role="user", content="hello\nthere"),
+            Box(id=2, role="assistant", content=_record()),
+        ],
+    )
+    messages = compact.l2_messages("SYSTEM", opening)
+    assert messages[0] == {"role": "system", "content": "SYSTEM"}
+    body = json.loads(messages[1]["content"])
+    assert "previous_l2" not in body
+    assert list(body) == ["span"]
+    assert body["span"] == [
+        {"role": "user", "content": "hello\nthere"},
+        {"role": "assistant", "record": json.loads(_record())},
+    ]
+
+    later = Box(
+        previous_l2=_l2(residue=["owes a favor"]),
+        exchanges=[Box(id=3, role="user", content="next")],
+    )
+    later_body = json.loads(compact.l2_messages("SYSTEM", later)[1]["content"])
+    assert later_body["previous_l2"]["residue"] == ["owes a favor"]
+    assert list(later_body) == ["previous_l2", "span"]
+
+
 def test_accept_record():
     """A record is the model's text, unchanged, or a reason and no text."""
     raw = "  " + _record(clock="") + "\n"
@@ -616,6 +666,41 @@ def test_accept_record():
     for text, reason in rejects.items():
         rejected = compact.accept_record(text)
         assert rejected.reason == reason
+        assert "text" not in rejected
+
+
+def test_accept_l2():
+    """An L2 object is the model's text, unchanged, or a reason and no text."""
+    raw = "  " + _l2(where="") + "\n"
+    accepted = compact.accept_l2(raw)
+    assert accepted.text == raw
+    assert "reason" not in accepted
+    assert compact.accept_l2(_l2(clock="evening")).text
+    assert compact.accept_l2(_l2(residue=[])).text
+    assert compact.accept_l2(_l2(present=[])).text
+
+    base = json.loads(_l2())
+    rejects = {
+        "": "not JSON",
+        "[]": "not an object",
+        "null": "not an object",
+    }
+    for key in ("present", "characters", "locations", "changed", "residue"):
+        missing = dict(base)
+        del missing[key]
+        rejects[json.dumps(missing)] = f"{key} is missing"
+        bad = dict(base)
+        bad[key] = [1]
+        rejects[json.dumps(bad)] = f"{key} is not an array of strings"
+    missing_where = dict(base)
+    del missing_where["where"]
+    rejects[json.dumps(missing_where)] = "where is missing"
+    bad_where = dict(base)
+    bad_where["where"] = None
+    rejects[json.dumps(bad_where)] = "where is not a string"
+    for text, reason in rejects.items():
+        rejected = compact.accept_l2(text)
+        assert rejected.reason == reason, text
         assert "text" not in rejected
 
 
@@ -934,6 +1019,295 @@ async def test_do_compact():
                 assert row.compact is None
 
 
+def test_l2_gather():
+    """An L2 outside the tail replaces its span. The tail stays raw."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dbmod.open_db(Path(tmp) / "chats.db")
+        conv = Conversation.create("Chat", "Helpful", "P")
+        ids = []
+        for n in range(1, 5):
+            ids.append(_insert(conv.id, "user", f"u{n}"))
+            ids.append(_insert(conv.id, "assistant", f"a{n}", "m"))
+        reply = ids[1::2]
+        for n, reply_id in enumerate(reply, start=1):
+            dbmod.db().c_set_compact.perform(f"R{n}", reply_id)
+
+        waiting = conv.next_l2(0, 2)
+        assert waiting.anchor_id == reply[1]
+        assert waiting.previous_l2 is None
+        assert [(row.role, row.content) for row in waiting.exchanges] == [
+            ("user", "u1"),
+            ("assistant", "R1"),
+            ("user", "u2"),
+            ("assistant", "R2"),
+        ]
+        both = conv.compaction_report(0, 1, 1, 2)
+        assert both.l2_groups_remaining == 2
+        assert both.l2_available_chars == 8 + 8
+        assert both.l2_state == "ready"
+
+        dbmod.db().c_set_l2.perform("SPAN", reply[1])
+        sent = conv.completion_messages("next", raw_tail=0)
+        assert sent == [
+            {"role": "system", "content": "P"},
+            {"role": "assistant", "content": "SPAN"},
+            {"role": "user", "content": "u3"},
+            {"role": "assistant", "content": "R3"},
+            {"role": "user", "content": "u4"},
+            {"role": "assistant", "content": "R4"},
+            {"role": "user", "content": "next"},
+        ]
+        tweaked = conv.completion_messages("next", raw_tail=0, tweak="Stop the tic.")
+        assert tweaked[-2] == {"role": "system", "content": "Stop the tic."}
+        assert tweaked[1]["content"] == "SPAN"
+
+        nxt = conv.next_l2(0, 2)
+        assert nxt.anchor_id == reply[3]
+        assert nxt.previous_l2 == "SPAN"
+        assert [(row.role, row.content) for row in nxt.exchanges] == [
+            ("user", "u3"),
+            ("assistant", "R3"),
+            ("user", "u4"),
+            ("assistant", "R4"),
+        ]
+        assert conv.next_l2(0, 3) is None
+        folded = conv.compaction_report(0, 1, 1, 2)
+        assert folded.l2_anchors == 1
+        assert folded.l2_chars == 4
+        assert folded.l2_omitted_chars == 8
+        assert folded.l2_saved_chars == 4
+        assert folded.covered_messages == 3
+        assert folded.covered_chars == 6
+        assert folded.before_user_messages == 2
+        assert folded.record_messages == 2
+        assert folded.gathered_messages == 6
+        assert folded.l2_groups_remaining == 1
+        assert folded.l2_spans[0].anchor_id == reply[1]
+        assert folded.l2_spans[0].in_tail is False
+
+        dbmod.db().c_set_l2.perform("SPAN2", reply[3])
+        assert conv.completion_messages("next", raw_tail=0) == [
+            {"role": "system", "content": "P"},
+            {"role": "assistant", "content": "SPAN"},
+            {"role": "assistant", "content": "SPAN2"},
+            {"role": "user", "content": "next"},
+        ]
+        assert conv.next_l2(0, 2) is None
+
+        # A raw reply inside the span is a hole. Later records are not a group.
+        hole = Conversation.create("Hole", "Helpful", "P")
+        _insert(hole.id, "user", "u1")
+        first = _insert(hole.id, "assistant", "a1", "m")
+        _insert(hole.id, "user", "u2")
+        _insert(hole.id, "assistant", "raw", "m")
+        _insert(hole.id, "user", "u3")
+        third = _insert(hole.id, "assistant", "a3", "m")
+        _insert(hole.id, "user", "u4")
+        fourth = _insert(hole.id, "assistant", "a4", "m")
+        dbmod.db().c_set_compact.perform("R1", first)
+        dbmod.db().c_set_compact.perform("R3", third)
+        dbmod.db().c_set_compact.perform("R4", fourth)
+        assert hole.next_l2(0, 2) is None
+        assert hole.compaction_report(0, 1, 1, 2).l2_state == "hole"
+        assert hole.compaction_report(0, 1, 1, 2).l2_available_chars == 0
+
+        # An anchor in the raw tail does not cover the prefix and does not start a group.
+        tailed = Conversation.create("Tail", "Helpful", "P")
+        _insert(tailed.id, "user", "u1")
+        outside = _insert(tailed.id, "assistant", "a1", "m")
+        _insert(tailed.id, "user", "u2")
+        inside = _insert(tailed.id, "assistant", "a2", "m")
+        dbmod.db().c_set_compact.perform("R1", outside)
+        dbmod.db().c_set_compact.perform("R2", inside)
+        dbmod.db().c_set_l2.perform("TAIL", inside)
+        assert tailed.next_l2(2, 1) is None
+        assert tailed.completion_messages("next", raw_tail=2) == [
+            {"role": "system", "content": "P"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "R1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "next"},
+        ]
+        dbmod.db().c_set_l2.perform("OLD", outside)
+        assert tailed.completion_messages("next", raw_tail=2) == [
+            {"role": "system", "content": "P"},
+            {"role": "assistant", "content": "OLD"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "next"},
+        ]
+        try:
+            tailed.next_l2(0, 0)
+        except ValueError as e:
+            assert "at least 1" in str(e)
+        else:
+            raise AssertionError("an L2 size below 1 should fail")
+
+
+async def test_do_l2():
+    """One POST stores one L2. A bad reply and a busy conversation write nothing."""
+    replies = []
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        reply = replies.pop(0)
+        return httpx.Response(200, json={
+            "model": "m",
+            "choices": [{"message": {"role": "assistant", "content": reply}}],
+            "usage": {"prompt_tokens": 99},
+        })
+
+    with tempfile.TemporaryDirectory() as tmp:
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        prompt = prompts_dir / "_L2_compress.md"
+        prompt.write_text("---\ntitle: L2 compress\n---\n\nYou compact one span.\n")
+        app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
+        app.cfg.compaction.raw_messages = 0
+        app.cfg.compaction.l2_records = 2
+        app.cfg.models[0].working_tokens = 7
+        async with app.test_client() as client:
+            missing = await client.post("/do-l2-compact", form={"conversation_id": 999})
+            assert missing.status_code == 404
+
+            short = Conversation.create("Short", "Helpful", "Be helpful.")
+            _insert(short.id, "user", "u1")
+            only = _insert(short.id, "assistant", "a1", "m", 7)
+            dbmod.db().c_set_compact.perform(_record(), only)
+            waiting = await client.post("/do-l2-compact", form={"conversation_id": short.id})
+            assert waiting.status_code == 200
+            assert await waiting.get_json() == {"reason": "nothing waiting"}
+            assert seen == []
+
+            conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+            ids = []
+            for n in range(1, 5):
+                ids.append(_insert(conv.id, "user", f"u{n}"))
+                ids.append(_insert(
+                    conv.id, "assistant", f"a{n}", "openai/gpt-4o-mini", 7 if n == 4 else None,
+                ))
+            reply_ids = ids[1::2]
+            stored_record = _record()
+            for reply_id in reply_ids:
+                dbmod.db().c_set_compact.perform(stored_record, reply_id)
+            page = await client.get(f"/c/{conv.id}")
+            html = await page.get_data(as_text=True)
+            assert ">Compact</a>" in html
+            assert (
+                'title="The last reply used 7 prompt tokens. '
+                'The working window for GPT-4o mini is 7."'
+            ) in html
+            app.cfg.models[0].working_tokens = 10000
+            assert ">Compact</a>" not in await (await client.get(f"/c/{conv.id}")).get_data(as_text=True)
+            board = await client.get(f"/c/{conv.id}/compact")
+            board_html = await board.get_data(as_text=True)
+            assert 'id="l2-start"' in board_html
+            assert "Compact one L2" in board_html
+            assert "No full clump is ready, so this page has nothing to run." not in board_html
+            assert "Saved so far" in board_html
+            assert "Covered by an L2, omitted" in board_html
+            app.cfg.models[0].working_tokens = 7
+
+            first_text = "  " + _l2() + "\n"
+            second_text = _l2(where="hall")
+            replies.extend([first_text, second_text])
+            opened = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
+            assert opened.status_code == 200
+            opened_body = await opened.get_json()
+            assert opened_body["anchor_id"] == reply_ids[1]
+            assert opened_body["remaining"] == 1
+            assert opened_body["duration"] >= 0
+            gross = len("u1") + len("u2") + 2 * len(stored_record)
+            delta = pages._tokens(gross - len(first_text))
+            assert opened_body["saved"] == pages._saved_phrase(delta)
+            request = seen[0]
+            assert request["model"] == "~x-ai/grok-latest"
+            assert request["response_format"] == {"type": "json_object"}
+            assert request["messages"][0] == {
+                "role": "system", "content": "You compact one span.",
+            }
+            user_body = json.loads(request["messages"][1]["content"])
+            assert "previous_l2" not in user_body
+            assert user_body["span"][0] == {"role": "user", "content": "u1"}
+            assert user_body["span"][1]["record"]["where"] == "kitchen"
+            stored = _message_rows(conv.id)
+            assert stored[reply_ids[1]].l2 == first_text
+            assert stored[reply_ids[0]].l2 is None
+            assert stored[reply_ids[1]].compact == stored_record
+            assert stored[reply_ids[1]].content == "a2"
+            assert stored[reply_ids[3]].prompt_tokens == 7
+            assert stored[reply_ids[1]].prompt_tokens is None
+
+            continued = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
+            assert continued.status_code == 200
+            continued_body = await continued.get_json()
+            assert continued_body["anchor_id"] == reply_ids[3]
+            assert continued_body["remaining"] == 0
+            later = json.loads(seen[1]["messages"][1]["content"])
+            assert later["previous_l2"]["where"] == "kitchen"
+            assert list(later) == ["previous_l2", "span"]
+            stored = _message_rows(conv.id)
+            assert stored[reply_ids[3]].l2 == second_text
+            assert stored[reply_ids[1]].l2 == first_text
+            assert stored[reply_ids[3]].compact == stored_record
+
+            shown = await (await client.get(f"/c/{conv.id}/compact")).get_data(as_text=True)
+            assert "L2 spans" in shown
+            assert f">{reply_ids[3]}<" in shown
+            assert ">yes<" in shown
+
+            bad = Conversation.create("Bad", "Helpful", "Be helpful.")
+            _insert(bad.id, "user", "u1")
+            bad_first = _insert(bad.id, "assistant", "a1", "m", 7)
+            _insert(bad.id, "user", "u2")
+            bad_anchor = _insert(bad.id, "assistant", "a2", "m")
+            dbmod.db().c_set_compact.perform(stored_record, bad_first)
+            dbmod.db().c_set_compact.perform(stored_record, bad_anchor)
+            replies.append("nope")
+            rejected = await client.post("/do-l2-compact", form={"conversation_id": bad.id})
+            assert rejected.status_code == 200
+            assert await rejected.get_json() == {"anchor_id": bad_anchor, "reason": "not JSON"}
+            bad_rows = _message_rows(bad.id)
+            assert bad_rows[bad_anchor].l2 is None
+            assert bad_rows[bad_first].compact == stored_record
+            assert bad_rows[bad_first].prompt_tokens == 7
+
+            prompt.unlink()
+            bare = Conversation.create("Bare", "Helpful", "Be helpful.")
+            _insert(bare.id, "user", "u1")
+            bare_first = _insert(bare.id, "assistant", "a1", "m")
+            _insert(bare.id, "user", "u2")
+            bare_anchor = _insert(bare.id, "assistant", "a2", "m")
+            dbmod.db().c_set_compact.perform(stored_record, bare_first)
+            dbmod.db().c_set_compact.perform(stored_record, bare_anchor)
+            calls = len(seen)
+            gone = await client.post("/do-l2-compact", form={"conversation_id": bare.id})
+            assert gone.status_code == 200
+            gone_body = await gone.get_json()
+            assert gone_body["anchor_id"] == bare_anchor
+            assert "_L2_compress.md" in gone_body["reason"]
+            assert len(seen) == calls
+            assert _message_rows(bare.id)[bare_anchor].l2 is None
+
+            held = Conversation.create("Held", "Helpful", "Be helpful.")
+            _insert(held.id, "user", "u1")
+            held_first = _insert(held.id, "assistant", "a1", "m")
+            _insert(held.id, "user", "u2")
+            held_anchor = _insert(held.id, "assistant", "a2", "m")
+            dbmod.db().c_set_compact.perform(stored_record, held_first)
+            dbmod.db().c_set_compact.perform(stored_record, held_anchor)
+            app.compacting.add(held.id)
+            busy = await client.post("/do-l2-compact", form={"conversation_id": held.id})
+            assert busy.status_code == 409
+            assert await busy.get_json() == {"reason": "already running"}
+            also = await client.post("/do-compact", form={"conversation_id": held.id})
+            assert also.status_code == 409
+            assert _message_rows(held.id)[held_anchor].l2 is None
+
+
 async def test_edit():
     """A pencil forks the edited user text and sends it. A failure leaves no child."""
     seen = []
@@ -1137,12 +1511,16 @@ def main():
     test_collectors()
     test_clumps()
     test_clump_request()
+    test_l2_request()
     test_accept_record()
+    test_accept_l2()
     test_compaction_report()
+    test_l2_gather()
     asyncio.run(test_json_object())
     asyncio.run(test_flow())
     asyncio.run(test_compaction_button())
     asyncio.run(test_do_compact())
+    asyncio.run(test_do_l2())
     asyncio.run(test_edit())
     asyncio.run(test_tweak())
     print("ok")
