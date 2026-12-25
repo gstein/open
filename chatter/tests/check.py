@@ -31,6 +31,7 @@ from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
 from chatter import prompts
+from chatter import conversation
 from chatter.conversation import Conversation
 
 
@@ -194,6 +195,27 @@ def test_collectors():
             assert "at least 1" in str(e)
         else:
             raise AssertionError("a clump size below 1 should fail")
+
+
+def test_record_note():
+    """A JSON assistant turn gets one system line after the tweak."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dbmod.open_db(Path(tmp) / "chats.db")
+        conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+        user_id = _insert(conv.id, "user", "u1")
+        reply_id = _insert(conv.id, "assistant", "a1", "m")
+        dbmod.db().c_set_compact.perform(_record(), reply_id)
+        sent = conv.completion_messages("u2", raw_tail=0)
+        assert sent[-3]["content"] == _record()
+        assert sent[-2] == {"role": "system", "content": conversation._RECORD_NOTE}
+        assert sent[-1] == {"role": "user", "content": "u2"}
+        tweaked = conv.completion_messages("u2", raw_tail=0, tweak="Stop the tic.")
+        assert tweaked[-3] == {"role": "system", "content": "Stop the tic."}
+        assert tweaked[-2] == {"role": "system", "content": conversation._RECORD_NOTE}
+        assert tweaked[-1] == {"role": "user", "content": "u2"}
+        prose = conv.completion_messages("u2", omit_from=user_id, raw_tail=0)
+        assert prose[-1] == {"role": "user", "content": "u2"}
+        assert conversation._RECORD_NOTE not in [message["content"] for message in prose]
 
 
 def test_clumps():
@@ -1525,6 +1547,7 @@ def main():
     test_validate()
     test_load_prompts()
     test_collectors()
+    test_record_note()
     test_clumps()
     test_clump_request()
     test_l2_request()

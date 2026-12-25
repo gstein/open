@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import deque
 
 from box import Box
@@ -134,6 +135,21 @@ def _l2_plan(rows, cut, l2_records):
     else:
         state = "done"
     return groups, state
+
+
+_RECORD_NOTE = (
+    "JSON objects in earlier assistant messages are stored records of earlier turns. "
+    "Your reply is prose. Never reply with a JSON object."
+)
+
+
+def _json_object(text):
+    """True when text is one JSON object."""
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(value, dict)
 
 
 def _completion_text(row):
@@ -284,6 +300,9 @@ class Conversation:
         selection oldest first. A tweak, when set, is a second system message
         after that log and before the new user line. user_text is appended
         last, so it does not push a stored message into the compacted prefix.
+        When an assistant turn in that list is a JSON object, a system
+        message after the tweak and before the new user line says the reply
+        is prose.
         """
         rows = self._rows_oldest_first(omit_from)
         older_count = max(0, len(rows) - raw_tail)
@@ -308,6 +327,11 @@ class Conversation:
         tweak = (tweak or "").strip()
         if tweak:
             messages.append({"role": "system", "content": tweak})
+        if any(
+            message["role"] == "assistant" and _json_object(message["content"])
+            for message in messages
+        ):
+            messages.append({"role": "system", "content": _RECORD_NOTE})
         messages.append({"role": "user", "content": user_text})
         return messages
 
