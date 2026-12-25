@@ -594,6 +594,43 @@ async def test_transport_failure():
         raise AssertionError("a transport failure should raise")
 
 
+async def test_no_text():
+    """A null content names the finish reason and where the text went."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "model": "m",
+            "choices": [{
+                "finish_reason": "stop",
+                "native_finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning": "kept out of the flash",
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 9,
+                "completion_tokens": 4,
+                "completion_tokens_details": {"reasoning_tokens": 4},
+            },
+        })
+
+    try:
+        await openrouter.complete(
+            cfg(), "m", [{"role": "user", "content": "hi"}],
+            transport=httpx.MockTransport(handler),
+        )
+    except openrouter.OpenRouterError as e:
+        text = str(e)
+        assert text == (
+            "OpenRouter returned no text: content is null, model=m, "
+            "finish_reason=stop, message has reasoning, reasoning_tokens=4"
+        )
+        assert "kept out of the flash" not in text
+    else:
+        raise AssertionError("null content should raise")
+
+
 def _l2(**fields):
     body = {
         "present": ["ann"],
@@ -1557,6 +1594,7 @@ def main():
     test_l2_gather()
     asyncio.run(test_json_object())
     asyncio.run(test_transport_failure())
+    asyncio.run(test_no_text())
     asyncio.run(test_flow())
     asyncio.run(test_compaction_button())
     asyncio.run(test_do_compact())

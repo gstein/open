@@ -20,6 +20,54 @@ class OpenRouterError(Exception):
     """The provider answered, but not with assistant text."""
 
 
+def _no_text_detail(data):
+    """Facts from a 200 whose assistant content is not a string.
+
+    The reasoning text itself stays out. Its presence is the fact.
+    """
+    choice = data["choices"][0]
+    message = choice.get("message") or {}
+    content = message.get("content")
+    if content is None:
+        kind = "null"
+    elif isinstance(content, list):
+        kind = f"a list of {len(content)}"
+    else:
+        kind = type(content).__name__
+    parts = [f"content is {kind}"]
+    model = data.get("model")
+    if model:
+        parts.append(f"model={model}")
+    finish = choice.get("finish_reason")
+    if finish:
+        parts.append(f"finish_reason={finish}")
+    native = choice.get("native_finish_reason")
+    if native and native != finish:
+        parts.append(f"native_finish_reason={native}")
+    error = choice.get("error") or data.get("error")
+    if error:
+        text = str(error).strip()
+        if text:
+            parts.append(f"error={text[:200]}")
+    refusal = message.get("refusal")
+    if isinstance(refusal, str) and refusal.strip():
+        parts.append(f"refusal={refusal.strip()[:200]}")
+    present = [
+        key for key in (
+            "reasoning", "reasoning_content", "reasoning_details", "tool_calls",
+        )
+        if message.get(key)
+    ]
+    if present:
+        parts.append("message has " + ", ".join(present))
+    usage = data.get("usage") or {}
+    details = usage.get("completion_tokens_details") or {}
+    reasoning_tokens = details.get("reasoning_tokens")
+    if reasoning_tokens:
+        parts.append(f"reasoning_tokens={reasoning_tokens}")
+    return ", ".join(parts)
+
+
 def _failure_text(exc):
     """Class names, and any message, along the cause chain.
 
@@ -82,7 +130,9 @@ async def complete(cfg, model: str, messages: list[dict], *, json_object=False, 
         raise OpenRouterError(f"OpenRouter returned no choices: {data.get('error') or data}")
     content = data["choices"][0]["message"]["content"]
     if not isinstance(content, str):
-        raise OpenRouterError("OpenRouter returned no text")
+        detail = _no_text_detail(data)
+        _LOGGER.warning(f"OpenRouter returned no text: {detail}")
+        raise OpenRouterError(f"OpenRouter returned no text: {detail}")
     real_model = data.get("model") or model
     usage = data.get("usage") or {}
     prompt_tokens = usage.get("prompt_tokens")
