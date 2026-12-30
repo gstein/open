@@ -32,3 +32,18 @@ chatter:
     WHERE conversation_id = ? AND id <= ?
     ORDER BY id DESC
   q_last_id: SELECT last_insert_rowid() AS id
+  c_insert_prompt_text: |
+    INSERT OR IGNORE INTO prompt_texts (name, sha256, text)
+    VALUES (?, ?, ?)
+  q_prompt_text_id: SELECT id FROM prompt_texts WHERE name = ? AND sha256 = ?
+  c_insert_compaction: |
+    INSERT INTO compactions
+      (level, first_id, last_id, prior_id, body, prompt_id, model_requested,
+       model, prompt_tokens, completion_tokens, duration_ms, run_in, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING id
+  q_compactions_between: |
+    SELECT c.*, m.conversation_id AS first_conversation_id
+    FROM compactions c JOIN messages m ON m.id = c.first_id
+    WHERE c.last_id BETWEEN ? AND ?
+    ORDER BY c.last_id, c.level

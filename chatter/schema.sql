@@ -11,14 +11,33 @@
    Messages stay on the conversation that wrote them. Nothing is copied.
    Deleting a parent does not delete a child.
 
-   compact is the object written for an assistant reply, when a pass has
-   run. Empty means the reply is still raw. l2 is the later object that
-   replaces a span of those records and the user lines among them. Empty
-   means that span has not been folded. prompt_tokens is the prompt count
-   from the completion that wrote that reply. User rows leave both empty.
-   All three stay on the shared message, so every conversation that
-   includes the row can see them. Gather still chooses raw, compact, or
-   l2 per conversation.
+   prompt_tokens is the prompt count from the completion that wrote an
+   assistant reply. User rows leave it empty.
+
+   compact and l2 on messages are the old home of compaction. They are
+   being replaced by the compactions table and will be dropped.
+
+   A compaction is one object the compressor returned, over a range of
+   messages. The range is the compressor's input. For level 1 it runs
+   from the user lines before the first folded reply through the reply
+   that anchors the record; for level 2, from the row after the previous
+   anchor through this anchor. Gather applies a compaction only when
+   first_id and last_id are both in the log it is building, so a range
+   that straddles a fork cut applies on one side of the cut and not the
+   other. Applied, a level 1 body replaces the assistant replies in its
+   range and the user lines still go as written; a level 2 body replaces
+   everything in its range. A compaction whose last_id is inside the raw
+   tail is not applied. Applicable compactions never overlap: both sides
+   of a fork start from the same last applicable record and cut the same
+   sizes, and a straddler never applies to the other side.
+
+   prior_id is the record the compressor read as input, null on an
+   opening. prompt_id names the prompt text as it was when the call was
+   made; prompt_texts stores each distinct text once. model is what
+   answered, from the response; model_requested is the alias from
+   config. run_in is the conversation whose button was clicked, kept
+   for display only: Gather never filters on it. The unique key is
+   ordered so its index also serves a lookup by last_id alone.
 */
 
 PRAGMA foreign_keys = ON;
@@ -43,4 +62,30 @@ CREATE TABLE IF NOT EXISTS messages (
     compact TEXT,
     l2 TEXT,
     prompt_tokens INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS prompt_texts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    text TEXT NOT NULL,
+    UNIQUE (name, sha256)
+);
+
+CREATE TABLE IF NOT EXISTS compactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    level INTEGER NOT NULL CHECK (level IN (1, 2)),
+    first_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    last_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    prior_id INTEGER REFERENCES compactions(id),
+    body TEXT NOT NULL,
+    prompt_id INTEGER REFERENCES prompt_texts(id),
+    model_requested TEXT NOT NULL,
+    model TEXT,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    duration_ms INTEGER,
+    run_in INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (last_id, level, first_id)
 );
