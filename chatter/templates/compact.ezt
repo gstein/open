@@ -1,5 +1,23 @@
 [include "header.ezt"]
 
+<style>
+  :root { --c-system: #6c757d; --c-l2: #257de0; --c-l1: #00b894; --c-user: #ced4da; --c-raw: #f47230; --c-tail: #fbc7ab; }
+  .c-system { fill: var(--c-system); } .c-l2 { fill: var(--c-l2); } .c-l1 { fill: var(--c-l1); }
+  .c-user { fill: var(--c-user); } .c-raw { fill: var(--c-raw); } .c-tail { fill: var(--c-tail); }
+  .key.c-system { background: var(--c-system); } .key.c-l2 { background: var(--c-l2); } .key.c-l1 { background: var(--c-l1); }
+  .key.c-user { background: var(--c-user); } .key.c-raw { background: var(--c-raw); } .key.c-tail { background: var(--c-tail); }
+  .budget rect.piece { stroke: #fff; stroke-width: 1; }
+  .budget text { font-family: inherit; fill: #212529; font-size: 13px; }
+  .budget .axis { fill: #5c636a; font-size: 12px; }
+  .budget .inside { font-size: 12px; font-weight: 600; }
+  .budget .total, .budget .marker-label { paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; }
+  .budget .total { font-size: 14px; font-weight: 600; }
+  .budget .marker-label { font-size: 12px; font-weight: 600; }
+  .budget .grid { stroke: #e9ecef; }
+  .budget .marker { stroke: #212529; stroke-dasharray: 4 3; }
+  .key { display: inline-block; width: .75rem; height: .75rem; border-radius: 2px; margin-right: .35rem; vertical-align: -1px; }
+</style>
+
 <div class="d-flex align-items-baseline gap-3 mb-3">
   <div>
     <h1 class="h4 mb-0">Compaction</h1>
@@ -7,6 +25,40 @@
   </div>
   <a class="ms-auto" href="/c/[conv.id]">Back to the conversation</a>
 </div>
+
+<section class="mb-4">
+  <div class="d-flex flex-wrap align-items-baseline gap-3 mb-2">
+    <div><span class="fs-2 fw-semibold">~[stats.next_send]</span> <span class="text-muted">tokens in the next send</span></div>
+    <span class="badge [stats.headline.css]">[stats.headline.text]</span>
+    <span class="text-muted small ms-auto">[stats.measured]</span>
+  </div>
+  <svg class="budget w-100" viewBox="0 0 [stats.chart.width] [stats.chart.height]" role="img" aria-label="Tokens in the next send, now and after the ready ranges">
+[for stats.chart.ticks]
+    <line class="grid" x1="[stats.chart.ticks.x]" x2="[stats.chart.ticks.x]" y1="24" y2="[stats.chart.plot_bottom]"/>
+    <text class="axis" x="[stats.chart.ticks.x]" y="[stats.chart.tick_y]" text-anchor="middle">[stats.chart.ticks.label]</text>
+[end]
+[if-any stats.chart.marker]
+    <line class="marker" x1="[stats.chart.marker.x]" x2="[stats.chart.marker.x]" y1="18" y2="[stats.chart.plot_bottom]"/>
+    <text class="marker-label" x="[stats.chart.marker.x]" y="14" text-anchor="middle">[stats.chart.marker.label]</text>
+[end]
+[for stats.chart.bars]
+    <text x="[stats.chart.label_x]" y="[stats.chart.bars.text_y]" text-anchor="end">[stats.chart.bars.label]</text>
+[for stats.chart.bars.pieces]
+    <rect class="piece [stats.chart.bars.pieces.css]" x="[stats.chart.bars.pieces.x]" y="[stats.chart.bars.y]" width="[stats.chart.bars.pieces.width]" height="[stats.chart.bar_height]"><title>[stats.chart.bars.pieces.tip]</title></rect>
+[if-any stats.chart.bars.pieces.text]
+    <text class="inside" x="[stats.chart.bars.pieces.middle]" y="[stats.chart.bars.text_y]" text-anchor="middle">[stats.chart.bars.pieces.text]</text>
+[end]
+[end]
+    <text class="total" x="[stats.chart.bars.total_x]" y="[stats.chart.bars.text_y]">[stats.chart.bars.total]</text>
+[end]
+  </svg>
+  <div class="small d-flex flex-wrap gap-3 mt-1">
+[for stats.pieces]
+    <span><i class="key c-[stats.pieces.key]"></i>[stats.pieces.name]</span>
+[end]
+  </div>
+  <p class="small text-muted mt-2">[stats.forecast]</p>
+</section>
 
 <p>[stats.status]</p>
 [if-any stats.can_run]
@@ -29,7 +81,21 @@
 <p id="compact-live" class="d-none" role="status"></p>
 <ul id="compact-log" class="mb-4"></ul>
 
-<h2 class="h6 text-uppercase text-muted">Work</h2>
+<details class="mb-4">
+<summary class="h6 text-uppercase text-muted">Details and settings</summary>
+
+<p class="small text-muted mt-3">
+  [stats.model_label] ([stats.model_id]).
+  Compaction model [stats.compaction_model].
+  Raw tail [stats.raw_tail] messages.
+  Opening L1 range [stats.l1_opening_replies] replies.
+  L1 range [stats.l1_range_replies] replies.
+  L2 range [stats.l2_range_digests] L1 digests.
+</p>
+<p>[stats.next_line]</p>
+<p class="small text-muted">[stats.observed]</p>
+
+<h3 class="h6 text-uppercase text-muted mt-4">Work</h3>
 <p class="small text-muted">The next request at three sizes. Each line is the one above with one more layer applied, and saved at this step is the drop from that line, in tokens, so the two steps add up to the whole. Still available is what one more pass of that layer could take out of the current send: the text a full range at that layer would replace, gross, before the digest that stands in for it.</p>
 <div class="table-responsive mb-3">
   <table class="table table-sm align-middle">
@@ -61,8 +127,7 @@
 <p>[stats.projection]</p>
 [if-any stats.floor]<p class="mb-4">[stats.floor]</p>[end]
 
-<h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
-<p>Last reply: [stats.measured] prompt tokens, [stats.headroom].</p>
+<h3 class="h6 text-uppercase text-muted mt-4">What the next completion would send</h3>
 <p class="small text-muted">No new user line. Four characters per token. A stored digest is sent in place of that reply. The tail is sent as written, even when a digest is anchored in it.</p>
 <div class="table-responsive mb-4">
   <table class="table table-sm align-middle">
@@ -93,7 +158,7 @@
   </table>
 </div>
 
-<h2 class="h6 text-uppercase text-muted">The log</h2>
+<h3 class="h6 text-uppercase text-muted mt-4">The log</h3>
 <div class="card mb-4">
   <div class="card-body">
     <div class="fs-5 mb-2">[stats.messages] messages</div>
@@ -103,51 +168,9 @@
   </div>
 </div>
 
-<h2 class="h6 text-uppercase text-muted">Compaction</h2>
-<div class="row g-3 mb-3">
-  <div class="col-6 col-lg-3">
-    <div class="card h-100"><div class="card-body">
-      <div class="text-muted small">Outside the tail</div>
-      <div class="fs-4">[stats.replies_outside]</div>
-      <div class="small">replies older than the raw tail</div>
-    </div></div>
-  </div>
-  <div class="col-6 col-lg-3">
-    <div class="card h-100"><div class="card-body">
-      <div class="text-muted small">Folded</div>
-      <div class="fs-4">[stats.l1_folded]</div>
-      <div class="small">replies in an L1 digest, sent as nothing</div>
-    </div></div>
-  </div>
-  <div class="col-6 col-lg-3">
-    <div class="card h-100"><div class="card-body">
-      <div class="text-muted small">L1 digests</div>
-      <div class="fs-4">[stats.l1_count]</div>
-      <div class="small">one JSON digest per finished L1 range</div>
-    </div></div>
-  </div>
-  <div class="col-6 col-lg-3">
-    <div class="card h-100"><div class="card-body">
-      <div class="text-muted small">Raw</div>
-      <div class="fs-4">[stats.raw_replies]</div>
-      <div class="small">[stats.raw_reply_chars] characters outside the tail, in no digest</div>
-    </div></div>
-  </div>
-</div>
-<p>[stats.next_line]</p>
-<p class="small text-muted">[stats.observed]</p>
-<p class="small text-muted mb-4">
-  [stats.model_label] ([stats.model_id]).
-  Compaction model [stats.compaction_model].
-  Raw tail [stats.raw_tail] messages.
-  Opening L1 range [stats.l1_opening_replies] replies.
-  L1 range [stats.l1_range_replies] replies.
-  L2 range [stats.l2_range_digests] L1 digests.
-</p>
-
 [if-any stats.has_l1]
 <details class="mb-4">
-  <summary class="h6 text-uppercase text-muted">L1 digests</summary>
+  <summary class="h6 text-uppercase text-muted mt-3">L1 digests</summary>
   <div class="table-responsive mt-2">
     <table class="table table-sm align-middle">
       <thead>
@@ -177,7 +200,7 @@
 
 [if-any stats.has_l2]
 <details class="mb-4">
-  <summary class="h6 text-uppercase text-muted">L2 digests</summary>
+  <summary class="h6 text-uppercase text-muted mt-3">L2 digests</summary>
   <p class="small text-muted mt-2 mb-1">Each range at three sizes, in characters: the messages as written, the L1 digests and user lines with L1 applied, and the L2 digest.</p>
   <div class="table-responsive">
     <table class="table table-sm align-middle">
@@ -209,6 +232,7 @@
   </div>
 </details>
 [end]
+</details>
 
 <script>
 // EZT parses an opening square bracket, so this script avoids them.

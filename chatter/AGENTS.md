@@ -14,6 +14,8 @@ code disagrees with this list, the list is right and the code is behind.
 |---|---|
 | **compact**, compaction | Replace older messages with something smaller so the request fits. The only verb for the act. |
 | **compaction model** | The model that compacts, named in `config.compaction.model`. |
+| **next send** | The request gather would build for a new turn now, measured in tokens. The budget section's big number. |
+| **recent ratio** | Digest characters over the reply characters they folded, taken over the newest 20 L1 digests. The forecast uses it, since the lifetime ratio is stale. |
 | **threshold** | The prompt count, per chat model, at which compaction is called for: `compact_threshold` on the model. A guide line, since compaction is manual. |
 | **L1**, **L2** | The two layers of compaction. L2 compacts L1 digests. The L stands for layer. |
 | **layer** | Which of the two a digest belongs to. Prose says "an L1 digest", never "first level". |

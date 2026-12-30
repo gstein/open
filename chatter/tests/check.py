@@ -15,6 +15,7 @@ import httpx
 from box import Box
 
 import chatter
+from chatter import budget
 from chatter import compact
 from chatter import compact_page
 from chatter import conversation
@@ -893,6 +894,50 @@ def test_accept_l2():
         assert "text" not in rejected
 
 
+def test_budget():
+    """Three bars from a report: now, after the ready L1, then the ready L2."""
+    digests = [Box(folded_chars=1000, text_chars=500)] * 5 + [Box(folded_chars=1000, text_chars=200)] * 20
+    report = Box(
+        prompt_chars=400,
+        l2_sent_chars=800,
+        l1_sent_chars=2000,
+        before_user_chars=600,
+        before_raw_chars=4000,
+        tail_chars=1200,
+        l1_digests=digests,
+        l1_remaining=2,
+        ready_chars=3000,
+        l2_remaining=1,
+        l2_available_chars=1500,
+        l2_available_l1_chars=1200,
+        l2_available_user_chars=300,
+        l2_folded_chars=4000,
+    )
+    recent = budget.recent_ratio(report)
+    assert recent.count == 20 and recent.ratio == 0.2
+    assert budget.l2_ratio(report) == 0.2
+    plan = budget.budget(report, 4)
+    assert [bar.label for bar in plan.bars] == ["Now", "After 2 ready L1", "Then 1 ready L2"]
+    assert plan.next_send == (400 + 800 + 2000 + 600 + 4000 + 1200) // 4
+    after_l1 = plan.bars[1].chars
+    assert after_l1.raw == 1000 and after_l1.l1 == 2600
+    after_l2 = plan.bars[2].chars
+    assert after_l2.l1 == 1400 and after_l2.user == 300 and after_l2.l2 == 1100
+    assert plan.bars[0].chars.raw == 4000, "the now bar is not changed by a forecast"
+    chart = budget.layout(plan, 3000, 4)
+    assert chart.marker.label == "threshold 3,000"
+    assert len(chart.bars) == 3 and len(chart.bars[0].pieces) == 6
+    assert chart.bars[0].pieces[2].css == "c-l1"
+    assert chart.ticks[0].label == "0k"
+    assert chart.bars[0].total == f"~{plan.next_send:,}"
+
+    nothing = Box(report, l1_digests=[], l1_remaining=0, l2_remaining=0, l2_folded_chars=0)
+    bare = budget.budget(nothing, 4)
+    assert [bar.label for bar in bare.bars] == ["Now"]
+    assert bare.recent is None and bare.l2_ratio is None
+    assert budget.layout(bare, None, 4).marker is None
+
+
 def test_compaction_report():
     """Dashboard counts follow the gather rules and the L1 range rules."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1069,7 +1114,11 @@ async def test_compaction_button():
             assert 'id="compact-start"' in board_html
             assert "Compact one L1 range" in board_html
             assert "Each click compacts one L1 range." in board_html
-            assert "The last reply is at the threshold." in board_html
+            assert "tokens in the next send" in board_html
+            assert "the threshold of 40" in board_html
+            assert "Last reply measured 40 prompt tokens." in board_html
+            assert 'class="piece c-tail"' in board_html
+            assert "Details and settings" in board_html
             assert "GPT-4o mini" in board_html
             assert "~x-ai/grok-latest" in board_html
             assert "1 L1 range is ready." in board_html
@@ -1831,6 +1880,7 @@ def main():
     test_l2_request()
     test_accept_l1()
     test_accept_l2()
+    test_budget()
     test_compaction_report()
     test_l2_gather()
     asyncio.run(test_json_object())

@@ -13,6 +13,7 @@ import quart
 from box import Box
 
 from chatter import APP
+from chatter import budget as budget_mod
 from chatter.conversation import Conversation
 from chatter.pages import find_model
 from chatter.pages import page_data
@@ -264,14 +265,16 @@ def compaction_report(conv, raw_tail, l1_opening_replies, l1_range_replies, l2_r
         l2_state = "short"
     else:
         l2_state = "done"
-    l2_available = 0
+    l2_available_l1 = l2_available_user = 0
     wanted = l2_remaining * l2_range_digests
     for item in candidates:
         if not wanted:
             break
-        l2_available += item.chars
         if item.digest:
+            l2_available_l1 += item.chars
             wanted -= 1
+        else:
+            l2_available_user += item.chars
 
     return Box(
         messages=len(rows),
@@ -323,7 +326,9 @@ def compaction_report(conv, raw_tail, l1_opening_replies, l1_range_replies, l2_r
         l2_folded_chars=l2_folded_chars,
         l2_state=l2_state,
         l2_remaining=l2_remaining,
-        l2_available_chars=l2_available,
+        l2_available_chars=l2_available_l1 + l2_available_user,
+        l2_available_l1_chars=l2_available_l1,
+        l2_available_user_chars=l2_available_user,
         l2_digests=l2_digests,
     )
 
@@ -348,19 +353,8 @@ def saved_phrase(delta):
     return f"About {commas(delta)} fewer tokens"
 
 
-def status_line(report, threshold):
-    """One sentence for the top of the dashboard."""
-    measured = report.measured
-    if threshold is None:
-        first = "This model has no threshold."
-    elif measured is None:
-        first = "The last reply has no stored prompt count."
-    elif int(measured) > int(threshold):
-        first = f"The last reply is {commas(int(measured) - int(threshold))} tokens over the threshold."
-    elif int(measured) == int(threshold):
-        first = "The last reply is at the threshold."
-    else:
-        first = f"The last reply is {commas(int(threshold) - int(measured))} tokens under the threshold."
+def status_line(report):
+    """What is ready, beside the run buttons."""
     if report.state == "ready":
         phrase = "L1 range is" if report.l1_remaining == 1 else "L1 ranges are"
         rest = f"{commas(report.l1_remaining)} {phrase} ready."
@@ -371,7 +365,7 @@ def status_line(report, threshold):
     if report.l2_remaining:
         phrase = "L2 range is" if report.l2_remaining == 1 else "L2 ranges are"
         rest += f" {commas(report.l2_remaining)} {phrase} ready."
-    return f"{first} {rest}"
+    return rest
 
 
 def projection_line(report):
@@ -481,6 +475,38 @@ def l2_note(report):
     )
 
 
+def headline(plan, threshold):
+    """The badge beside the next send: its distance from the threshold."""
+    if not threshold:
+        return Box(text="no threshold set", css="text-bg-secondary")
+    gap = plan.next_send - int(threshold)
+    at = f"the threshold of {commas(int(threshold))}"
+    if gap > 0:
+        return Box(text=f"{commas(gap)} over {at}", css="text-bg-warning")
+    if gap < 0:
+        return Box(text=f"{commas(-gap)} under {at}", css="text-bg-success")
+    return Box(text=f"at {at}", css="text-bg-success")
+
+
+def forecast_line(report, plan):
+    """How the forecast bars were made, or why one is missing."""
+    parts = []
+    if plan.recent:
+        which = (
+            f"the last {plan.recent.count} L1 digests" if plan.recent.count == budget_mod.RECENT
+            else f"all {plan.recent.count} L1 digests"
+        )
+        parts.append(f"The recent ratio is {100 * plan.recent.ratio:.1f}%: over {which}, digest characters against the reply characters they folded.")
+    elif report.l1_remaining:
+        parts.append("No L1 digest yet, so the ready L1 ranges are not forecast.")
+    if plan.l2_ratio is not None and report.l2_remaining:
+        parts.append(f"L2 digests are {100 * plan.l2_ratio:.1f}% of what they folded.")
+    elif report.l2_remaining:
+        parts.append("No L2 digest yet, so the ready L2 ranges are not forecast.")
+    parts.append(f"Estimates use {CHARS_PER_TOKEN} characters per token.")
+    return " ".join(parts)
+
+
 def render_page(conv):
     cfg = APP.cfg
     compactor = APP.compactor
@@ -495,6 +521,8 @@ def render_page(conv):
     model = find_model(cfg, model_id)
     label = model.label if model is not None else model_id
     threshold = model.get("compact_threshold") if model is not None else None
+    plan = budget_mod.budget(report, CHARS_PER_TOKEN)
+    chart = budget_mod.layout(plan, threshold, CHARS_PER_TOKEN)
     l1_digests = []
     for digest in report.l1_digests:
         if digest.folded_chars:
@@ -519,19 +547,10 @@ def render_page(conv):
             text=commas(digest.text_chars),
             sent="no" if digest.in_tail else "yes",
         ))
-    measured = commas(int(report.measured)) if report.measured else "none"
-    if threshold and report.measured:
-        gap = int(report.measured) - int(threshold)
-        if gap > 0:
-            headroom = f"{commas(gap)} over the threshold of {commas(int(threshold))}"
-        elif gap < 0:
-            headroom = f"{commas(-gap)} under the threshold of {commas(int(threshold))}"
-        else:
-            headroom = f"at the threshold of {commas(int(threshold))}"
-    elif not threshold:
-        headroom = "no threshold set"
+    if report.measured:
+        measured = f"Last reply measured {commas(int(report.measured))} prompt tokens."
     else:
-        headroom = f"threshold {commas(int(threshold))}"
+        measured = "No reply has a stored prompt count."
     user_line_avg = report.user_line_chars // report.user_lines if report.user_lines else 0
     reply_avg = report.reply_chars // report.replies if report.replies else 0
     # Each step's saving is the difference between neighbouring lines, in
@@ -566,7 +585,12 @@ def render_page(conv):
         ),
     ]
     stats = Box(
-        status=status_line(report, threshold),
+        status=status_line(report),
+        next_send=commas(plan.next_send),
+        headline=headline(plan, threshold),
+        forecast=forecast_line(report, plan),
+        chart=chart,
+        pieces=list(budget_mod.PIECES),
         model_label=label,
         model_id=model_id,
         compaction_model=compactor.model,
@@ -575,7 +599,6 @@ def render_page(conv):
         l1_range_replies=commas(compactor.l1_range_replies),
         l2_range_digests=commas(compactor.l2_range_digests),
         measured=measured,
-        headroom=headroom,
         gathered_messages=commas(report.gathered_messages),
         gathered_tokens=commas(gathered_tokens),
         gathered_chars=commas(report.gathered_chars),
