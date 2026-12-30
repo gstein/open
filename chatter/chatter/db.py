@@ -18,8 +18,12 @@ _DB = None
 
 
 def now_local() -> str:
-    """Local timestamp stored on conversations and messages."""
-    return datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S%z")
+    """Local timestamp stored on conversations and messages.
+
+    ISO 8601 with the offset, such as 2026-12-29T20:03:11-06:00. SQLite's
+    date functions parse this form. Whole seconds, like the rows before it.
+    """
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def open_db(fname: str | pathlib.Path):
