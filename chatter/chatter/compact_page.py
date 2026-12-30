@@ -36,6 +36,17 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
     next_clump. Token estimates are not made here; the page divides
     character totals by four.
 
+    Three sizes of that request make the cascade: raw is every message as
+    written; after_l1 puts the applied records in place of their replies
+    and nothing else; gathered puts the applied L2 bodies over their spans
+    too, and is what goes out. The L1 saving is raw less after_l1 and the
+    L2 saving is after_l1 less gathered, so the two add up to the whole.
+
+    sent_before_measured is the size of the request that produced the
+    last reply holding a prompt count, rebuilt by completion_messages
+    with the compactions stored now. Against that count it gives the
+    observed characters per token.
+
     state is ready, short or done, agreeing with next_clump: a full clump
     is ready, a short remainder waits. l2_state is the same from next_l2.
     """
@@ -69,9 +80,20 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
             measured_at = i
             if row.model:
                 model_id = row.model
-    raw_before = None
+    sent_before = None
     if measured_at is not None:
-        raw_before = len(conv.prompt_text) + sum(len(row.content) for row in rows[:measured_at])
+        # The turn is rebuilt from the user line that produced the reply,
+        # as regenerate does. A reply with no user line before it stands
+        # alone, and the request is everything older than the reply.
+        user = None
+        if measured_at and rows[measured_at - 1].role == "user":
+            user = rows[measured_at - 1]
+        request = conv.completion_messages(
+            user.content if user else "",
+            omit_from=(user or rows[measured_at]).id,
+            raw_tail=raw_tail,
+        )
+        sent_before = sum(len(message["content"]) for message in request)
 
     # Which applied compaction covers each row outside the tail. An anchor
     # in the tail is not applied, so its rows go as written.
@@ -152,8 +174,9 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         if step.l2 is None:
             continue
         first = _range_start(rows, i, step.l2.first_id)
-        users_n = records_n = omitted = 0
+        users_n = records_n = omitted = raw = 0
         for j in range(first, i + 1):
+            raw += len(rows[j].content)
             if rows[j].role == "user":
                 users_n += 1
                 omitted += len(rows[j].content)
@@ -164,6 +187,7 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
             anchor_id=step.l2.last_id,
             users=users_n,
             records=records_n,
+            raw_chars=raw,
             omitted_chars=omitted,
             l2_chars=len(step.l2.body),
             in_tail=i >= cut,
@@ -256,7 +280,11 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         assistant_chars=assistant_chars,
         model_id=model_id,
         measured=measured,
-        raw_before_measured=raw_before,
+        sent_before_measured=sent_before,
+        raw_messages=1 + len(rows),
+        raw_chars=len(conv.prompt_text) + user_chars + assistant_chars,
+        after_l1_messages=gathered_messages - l2_anchors + covered_messages,
+        after_l1_chars=gathered - l2_chars + covered_chars,
         gathered_messages=gathered_messages,
         gathered_chars=gathered,
         before_user_messages=before_users,
@@ -373,12 +401,18 @@ def projection_line(report):
 
 
 def observed_line(report):
-    """Characters of the raw log before the last measured reply, per reported token."""
+    """Characters sent per reported token, for the last reply that has a count.
+
+    The request is rebuilt with the compactions stored now, so a clump
+    compacted since that reply makes the rebuilt request smaller than
+    the one the count was taken on, and the rate reads a little low.
+    """
     if not report.measured:
         return "No reply has a stored prompt count, so there is no measured characters-per-token."
-    rate = report.raw_before_measured / int(report.measured)
+    rate = report.sent_before_measured / int(report.measured)
     return (
-        f"The prompt and the messages before the last measured reply are {commas(report.raw_before_measured)} characters. "
+        f"The request behind the last measured reply, rebuilt with today's compactions, "
+        f"is {commas(report.sent_before_measured)} characters. "
         f"That reply measured {commas(int(report.measured))} prompt tokens, {rate:.1f} characters per token. "
         f"Estimates on this page use {CHARS_PER_TOKEN}."
     )
@@ -477,6 +511,7 @@ def render_page(conv):
             anchor_id=span.anchor_id,
             records=commas(span.records),
             users=commas(span.users),
+            raw=commas(span.raw_chars),
             omitted=commas(span.omitted_chars),
             l2=commas(span.l2_chars),
             sent="no" if span.in_tail else "yes",
@@ -497,6 +532,37 @@ def render_page(conv):
         headroom = "no count"
     user_avg = report.user_chars // report.users if report.users else 0
     assistant_avg = report.assistant_chars // report.assistants if report.assistants else 0
+    # Each step's saving is the difference between neighbouring lines, in
+    # tokens, so the two steps add up to raw less what we will send.
+    raw_tokens = tokens(report.raw_chars)
+    after_l1_tokens = tokens(report.after_l1_chars)
+    gathered_tokens = tokens(report.gathered_chars)
+    cascade = [
+        Box(
+            stage="Raw, every message as written",
+            messages=commas(report.raw_messages),
+            chars=commas(report.raw_chars),
+            tokens=commas(raw_tokens),
+            saved="",
+            available="",
+        ),
+        Box(
+            stage="After L1, a record in place of each finished clump",
+            messages=commas(report.after_l1_messages),
+            chars=commas(report.after_l1_chars),
+            tokens=commas(after_l1_tokens),
+            saved=saved_phrase(raw_tokens - after_l1_tokens),
+            available=f"{commas(tokens(report.full_chars))} tokens of assistant text",
+        ),
+        Box(
+            stage="After L2, an object in place of each finished span. Will send.",
+            messages=commas(report.gathered_messages),
+            chars=commas(report.gathered_chars),
+            tokens=commas(gathered_tokens),
+            saved=saved_phrase(after_l1_tokens - gathered_tokens),
+            available=f"{commas(tokens(report.l2_available_chars))} tokens of user lines and records",
+        ),
+    ]
     stats = Box(
         status=status_line(report, limit),
         model_label=label,
@@ -510,8 +576,9 @@ def render_page(conv):
         window=window,
         headroom=headroom,
         gathered_messages=commas(report.gathered_messages),
-        gathered_tokens=commas(tokens(report.gathered_chars)),
+        gathered_tokens=commas(gathered_tokens),
         gathered_chars=commas(report.gathered_chars),
+        cascade=cascade,
         messages=commas(report.messages),
         users=commas(report.users),
         assistants=commas(report.assistants),
@@ -536,10 +603,6 @@ def render_page(conv):
         l2_tokens=commas(tokens(report.l2_chars)),
         covered_messages=commas(report.covered_messages),
         covered_chars=commas(report.covered_chars),
-        l1_saved=saved_phrase(tokens(report.replaced_chars - report.record_chars)),
-        l1_available=f"{commas(tokens(report.full_chars))} tokens",
-        l2_saved=saved_phrase(tokens(report.l2_saved_chars)),
-        l2_available=f"{commas(tokens(report.l2_available_chars))} tokens",
         prompt_tokens_est=commas(tokens(report.prompt_chars)),
         skipped_nulls=commas(report.folded),
         skipped_chars=commas(report.replaced_chars),

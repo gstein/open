@@ -30,33 +30,36 @@
 <ul id="compact-log" class="mb-4"></ul>
 
 <h2 class="h6 text-uppercase text-muted">Work</h2>
+<p class="small text-muted">The next request at three sizes. Each line is the one above with one more layer applied, and saved at this step is the drop from that line, in tokens, so the two steps add up to the whole. Still available is what one more pass of that layer could take out of the current send: the text a full clump or span would replace, gross, before the object that stands in for it.</p>
 <div class="table-responsive mb-3">
   <table class="table table-sm align-middle">
     <thead>
       <tr>
-        <th>Work</th>
-        <th class="text-end">Saved so far</th>
+        <th>Stage</th>
+        <th class="text-end">Messages</th>
+        <th class="text-end">Characters</th>
+        <th class="text-end">About tokens</th>
+        <th class="text-end">Saved at this step</th>
         <th class="text-end">Still available</th>
       </tr>
     </thead>
     <tbody>
+[for stats.cascade]
       <tr>
-        <td>First level</td>
-        <td class="text-end">[stats.l1_saved]</td>
-        <td class="text-end">[stats.l1_available] of assistant text</td>
+        <td>[stats.cascade.stage]</td>
+        <td class="text-end">[stats.cascade.messages]</td>
+        <td class="text-end">[stats.cascade.chars]</td>
+        <td class="text-end">[stats.cascade.tokens]</td>
+        <td class="text-end">[stats.cascade.saved]</td>
+        <td class="text-end">[stats.cascade.available]</td>
       </tr>
-      <tr>
-        <td>L2</td>
-        <td class="text-end">[stats.l2_saved]</td>
-        <td class="text-end">[stats.l2_available] of user lines and records</td>
-      </tr>
+[end]
     </tbody>
   </table>
 </div>
 [if-any stats.l2_note]<p>[stats.l2_note]</p>[end]
 <p>[stats.projection]</p>
-[if-any stats.floor]<p>[stats.floor]</p>[end]
-<p class="small text-muted mb-4">Saved so far is the running total. Still available is what another run could remove. The first-level figure is the assistant text a full clump would fold, and it is gross. The L2 figure is the prefix a full group would take out, and it is gross until a stored L2 gives a ratio.</p>
+[if-any stats.floor]<p class="mb-4">[stats.floor]</p>[end]
 
 <h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
 <p>Last reply: [stats.measured] prompt tokens. Window: [stats.window], [stats.headroom].</p>
@@ -175,15 +178,17 @@
 [if-any stats.has_l2]
 <details class="mb-4">
   <summary class="h6 text-uppercase text-muted">L2 spans</summary>
-  <div class="table-responsive mt-2">
+  <p class="small text-muted mt-2 mb-1">Each span at three sizes, in characters: the messages as written, the records and user lines the L2 read, and the L2 object.</p>
+  <div class="table-responsive">
     <table class="table table-sm align-middle">
       <thead>
         <tr>
           <th>Anchor on message</th>
           <th class="text-end">Records</th>
           <th class="text-end">User lines</th>
-          <th class="text-end">Omitted characters</th>
-          <th class="text-end">L2 characters</th>
+          <th class="text-end">Raw</th>
+          <th class="text-end">After L1</th>
+          <th class="text-end">L2 object</th>
           <th class="text-end">Sent</th>
         </tr>
       </thead>
@@ -193,6 +198,7 @@
           <td>[stats.spans.anchor_id]</td>
           <td class="text-end">[stats.spans.records]</td>
           <td class="text-end">[stats.spans.users]</td>
+          <td class="text-end">[stats.spans.raw]</td>
           <td class="text-end">[stats.spans.omitted]</td>
           <td class="text-end">[stats.spans.l2]</td>
           <td class="text-end">[stats.spans.sent]</td>

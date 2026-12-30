@@ -916,8 +916,11 @@ def test_compaction_report():
 
         report = compact_page.compaction_report(conv, 2, 1, 1)
         assert report.measured == 10
-        assert report.raw_before_measured == 1 + 2 + 4 + 1
+        assert report.sent_before_measured == 1 + 2 + 4 + 1
         assert report.gathered_chars == 1 + 2 + 4 + 1 + 2
+        assert report.raw_messages == 5
+        assert report.raw_chars == 1 + 2 + 4 + 1 + 2
+        assert report.after_l1_chars == report.gathered_chars
         assert report.eligible == 1
         assert report.state == "ready"
         assert report.next_kind == "opening"
@@ -929,6 +932,16 @@ def test_compaction_report():
         done = compact_page.compaction_report(conv, 2, 1, 1)
         assert done.state == "done"
         assert done.gathered_chars == 1 + 2 + 2 + 1 + 2
+        # The cascade: raw, then the record in place of its reply, then no
+        # L2 to apply, so the last two lines agree.
+        assert done.raw_messages == 5
+        assert done.raw_chars == 10
+        assert done.after_l1_messages == 5
+        assert done.after_l1_chars == 8
+        assert done.after_l1_chars == done.gathered_chars
+        # The measured reply's request, rebuilt: the tail of two holds the
+        # record's reply as written, so the record is not applied there.
+        assert done.sent_before_measured == 1 + 2 + 4 + 1
         assert done.before_user_messages == 1
         assert done.before_user_chars == 2
         assert done.before_raw_messages == 0
@@ -998,6 +1011,15 @@ def test_compaction_report():
         assert later_report.tail_chars == 4
         assert later_report.gathered_messages == 9
         assert later_report.gathered_chars == 1 + 4 + 6 + 3 + 4
+        assert later_report.raw_messages == 10
+        assert later_report.raw_chars == 1 + 4 + (2 + 3 + 2 + 4) + 4
+        assert later_report.after_l1_chars == later_report.gathered_chars
+        # The measured reply follows a reply, not a user line, so its
+        # request is everything older, with the record applied and the
+        # tail of one as written.
+        assert later_report.sent_before_measured == 1 + 4 + 3 + (2 + 4)
+        assert "rebuilt with today's compactions, is 14 characters" in compact_page.observed_line(later_report)
+        assert "1.8 characters per token" in compact_page.observed_line(later_report)
 
 
 def _measured_log(assistants_outside, prompt_tokens):
@@ -1298,9 +1320,19 @@ def test_l2_gather():
         assert folded.before_user_messages == 2
         assert folded.record_messages == 2
         assert folded.gathered_messages == 6
+        assert folded.gathered_chars == 1 + 4 + 8
+        # The cascade: records the size of their replies, so L1 saves
+        # nothing here, and the L2 takes the first span from 8 to 4.
+        assert folded.raw_messages == 9
+        assert folded.raw_chars == 1 + 16
+        assert folded.after_l1_messages == 9
+        assert folded.after_l1_chars == 1 + 16
         assert folded.l2_groups_remaining == 1
         assert folded.l2_spans[0].anchor_id == reply[1]
         assert folded.l2_spans[0].in_tail is False
+        assert folded.l2_spans[0].raw_chars == 8
+        assert folded.l2_spans[0].omitted_chars == 8
+        assert folded.l2_spans[0].l2_chars == 4
         assert folded.l2_available_chars == 8
         assert compact_page.l2_note(folded) == (
             "Stored L2 objects are 50.0% of the user lines and records they replaced "
@@ -1430,7 +1462,9 @@ async def test_do_l2():
             assert 'id="l2-start"' in board_html
             assert "Compact one L2" in board_html
             assert "No full clump is ready, so this page has nothing to run." not in board_html
-            assert "Saved so far" in board_html
+            assert "Saved at this step" in board_html
+            assert "Raw, every message as written" in board_html
+            assert "Will send." in board_html
             assert "Covered by an L2, omitted" in board_html
             app.cfg.models[0].working_tokens = 7
 
