@@ -27,6 +27,7 @@ import quart
 from box import Box
 
 from chatter import compact
+from chatter import compact_page
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
@@ -892,7 +893,7 @@ def test_compaction_report():
         _insert(conv.id, "user", "U")
         _insert(conv.id, "assistant", "BB", "m", 10)
 
-        report = conv.compaction_report(2, 1, 1)
+        report = compact_page.compaction_report(conv, 2, 1, 1)
         assert report.measured == 10
         assert report.raw_before_measured == 1 + 2 + 4 + 1
         assert report.gathered_chars == 1 + 2 + 4 + 1 + 2
@@ -904,7 +905,7 @@ def test_compaction_report():
         assert conv.next_clump(2, 1, 1).record_id == first
 
         dbmod.db().c_set_compact.perform("RR", first)
-        done = conv.compaction_report(2, 1, 1)
+        done = compact_page.compaction_report(conv, 2, 1, 1)
         assert done.state == "done"
         assert done.gathered_chars == 1 + 2 + 2 + 1 + 2
         assert done.before_user_messages == 1
@@ -924,8 +925,8 @@ def test_compaction_report():
         short = Conversation.create("Short", "Helpful", "P")
         _insert(short.id, "user", "U")
         _insert(short.id, "assistant", "AA", "m", 4)
-        assert short.compaction_report(0, 2, 2).state == "short"
-        assert short.compaction_report(0, 2, 2).short_by == 1
+        assert compact_page.compaction_report(short, 0, 2, 2).state == "short"
+        assert compact_page.compaction_report(short, 0, 2, 2).short_by == 1
 
         blocked = Conversation.create("Blocked", "Helpful", "P")
         _insert(blocked.id, "user", "U")
@@ -933,7 +934,7 @@ def test_compaction_report():
         _insert(blocked.id, "user", "U")
         _insert(blocked.id, "assistant", "BB", "m")
         dbmod.db().c_set_compact.perform("null", folded)
-        assert blocked.compaction_report(0, 2, 2).state == "blocked"
+        assert compact_page.compaction_report(blocked, 0, 2, 2).state == "blocked"
         assert blocked.next_clump(0, 2, 2) is None
 
         hole = Conversation.create("Hole", "Helpful", "P")
@@ -942,7 +943,7 @@ def test_compaction_report():
         _insert(hole.id, "user", "U")
         later = _insert(hole.id, "assistant", "BB", "m")
         dbmod.db().c_set_compact.perform("RR", later)
-        assert hole.compaction_report(0, 2, 2).state == "hole"
+        assert compact_page.compaction_report(hole, 0, 2, 2).state == "hole"
         assert hole.next_clump(0, 2, 2) is None
 
         wide = Conversation.create("Wide", "Helpful", "P")
@@ -951,7 +952,7 @@ def test_compaction_report():
             _insert(wide.id, "user", "U")
             ids.append(_insert(wide.id, "assistant", text, "m"))
         _insert(wide.id, "assistant", "tail", "m", 8)
-        wide_report = wide.compaction_report(1, 2, 2)
+        wide_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert wide_report.state == "ready"
         assert wide_report.clumps_remaining == 2
         assert wide_report.full_chars == 2 + 3 + 2 + 4
@@ -959,7 +960,7 @@ def test_compaction_report():
         assert wide_report.next_record_id == ids[1]
         dbmod.db().c_set_compact.perform("null", ids[0])
         dbmod.db().c_set_compact.perform("OBJ", ids[1])
-        later_report = wide.compaction_report(1, 2, 2)
+        later_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert later_report.state == "ready"
         assert later_report.next_kind == "continuation"
         assert later_report.records == 1
@@ -1128,11 +1129,11 @@ async def test_do_compact():
             assert opened_body["folded"] == 2
             assert opened_body["remaining"] == 1
             assert opened_body["duration"] >= 0
-            delta = pages._tokens(len("a1") + len("a2") - len(first_text))
+            delta = compact_page._tokens(len("a1") + len("a2") - len(first_text))
             if delta < 0:
-                assert opened_body["saved"] == f"About {pages._n(-delta)} more tokens"
+                assert opened_body["saved"] == f"About {compact_page._n(-delta)} more tokens"
             else:
-                assert opened_body["saved"] == f"About {pages._n(delta)} fewer tokens"
+                assert opened_body["saved"] == f"About {compact_page._n(delta)} fewer tokens"
             request = seen[0]
             assert request["model"] == "~x-ai/grok-latest"
             assert request["response_format"] == {"type": "json_object"}
@@ -1220,7 +1221,7 @@ def test_l2_gather():
             ("user", "u2"),
             ("assistant", "R2"),
         ]
-        both = conv.compaction_report(0, 1, 1, 2)
+        both = compact_page.compaction_report(conv, 0, 1, 1, 2)
         assert both.l2_groups_remaining == 2
         assert both.l2_available_chars == 8 + 8
         assert both.l2_state == "ready"
@@ -1251,7 +1252,7 @@ def test_l2_gather():
             ("assistant", "R4"),
         ]
         assert conv.next_l2(0, 3) is None
-        folded = conv.compaction_report(0, 1, 1, 2)
+        folded = compact_page.compaction_report(conv, 0, 1, 1, 2)
         assert folded.l2_anchors == 1
         assert folded.l2_chars == 4
         assert folded.l2_omitted_chars == 8
@@ -1289,8 +1290,8 @@ def test_l2_gather():
         dbmod.db().c_set_compact.perform("R3", third)
         dbmod.db().c_set_compact.perform("R4", fourth)
         assert hole.next_l2(0, 2) is None
-        assert hole.compaction_report(0, 1, 1, 2).l2_state == "hole"
-        assert hole.compaction_report(0, 1, 1, 2).l2_available_chars == 0
+        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_state == "hole"
+        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_available_chars == 0
 
         # An anchor in the raw tail does not cover the prefix and does not start a group.
         tailed = Conversation.create("Tail", "Helpful", "P")
@@ -1407,8 +1408,8 @@ async def test_do_l2():
             assert opened_body["remaining"] == 1
             assert opened_body["duration"] >= 0
             gross = len("u1") + len("u2") + 2 * len(stored_record)
-            delta = pages._tokens(gross - len(first_text))
-            assert opened_body["saved"] == pages._saved_phrase(delta)
+            delta = compact_page._tokens(gross - len(first_text))
+            assert opened_body["saved"] == compact_page._saved_phrase(delta)
             request = seen[0]
             assert request["model"] == "~x-ai/grok-latest"
             assert request["response_format"] == {"type": "json_object"}

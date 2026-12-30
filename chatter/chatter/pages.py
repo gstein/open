@@ -17,6 +17,18 @@ import quart
 from box import Box
 
 from chatter import compact
+from chatter.compact_page import (
+    _compact_floor,
+    _compact_next,
+    _compact_observed,
+    _compact_projection,
+    _compact_status,
+    _l2_note,
+    _n,
+    _saved_phrase,
+    _tokens,
+    compaction_report,
+)
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import prompts
@@ -181,168 +193,10 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     )
 
 
-# Token estimates on the dashboard. Not a config key. The measured
-# prompt count is the figure the model actually reported.
-CHARS_PER_TOKEN = 4
-
-
-def _n(number):
-    return f"{number:,}"
-
-
-def _tokens(chars):
-    return round(chars / CHARS_PER_TOKEN)
-
-
-def _saved_phrase(delta):
-    """Approximate token change. Negative means the stored object is larger."""
-    if delta < 0:
-        return f"About {_n(-delta)} more tokens"
-    return f"About {_n(delta)} fewer tokens"
-
-
-def _compact_status(report, limit):
-    """One sentence for the top of the dashboard."""
-    measured = report.measured
-    if limit is None:
-        window = "This model has no working window."
-    elif measured is None:
-        window = "The last reply has no stored prompt count."
-    elif int(measured) > int(limit):
-        window = f"The last reply is {_n(int(measured) - int(limit))} tokens over the working window."
-    elif int(measured) == int(limit):
-        window = "The last reply is at the working window."
-    else:
-        window = f"The last reply is {_n(int(limit) - int(measured))} tokens under the working window."
-    if report.state == "ready":
-        noun = "clump" if report.clumps_remaining == 1 else "clumps"
-        rest = f"{_n(report.clumps_remaining)} full {noun} can run."
-    elif report.state == "short":
-        rest = f"The next clump is short by {_n(report.short_by)} assistant replies."
-    elif report.state == "blocked":
-        rest = "Folded replies have no record, so a pass would stop."
-    elif report.state == "hole":
-        rest = "An earlier reply is still empty while a later one is already stored."
-    else:
-        rest = "Nothing outside the raw tail is waiting."
-    if report.l2_groups_remaining:
-        noun = "span" if report.l2_groups_remaining == 1 else "spans"
-        rest += f" {_n(report.l2_groups_remaining)} full L2 {noun} can run."
-    elif report.l2_state == "hole":
-        rest += " An L2 span is blocked by a raw reply."
-    return f"{window} {rest}"
-
-
-def _compact_projection(report):
-    """What a measured ratio would do to the replies that can still be compacted."""
-    if report.records == 0:
-        return (
-            "No stored record yet, so there is no measured ratio. "
-            f"The unfinished assistant replies outside the tail are {_n(report.unfinished_chars)} characters, "
-            f"about {_n(_tokens(report.unfinished_chars))} tokens."
-        )
-    if report.replaced_chars == 0:
-        return "Stored records replaced assistant replies that had no text."
-    percent = 100 * report.record_chars / report.replaced_chars
-    sentence = (
-        f"Stored records are {percent:.1f}% of the assistant text they replaced "
-        f"({_n(report.record_chars)} of {_n(report.replaced_chars)} characters)."
-    )
-    if report.full_chars == 0:
-        return sentence + " No full clump of raw replies is left to estimate."
-    projected = round(report.full_chars * report.record_chars / report.replaced_chars)
-    after = report.gathered_chars - (report.full_chars - projected)
-    verb = "fall" if after < report.gathered_chars else "rise"
-    return (
-        sentence
-        + f" At that ratio, the {_n(report.full_chars)} characters in the remaining full clumps"
-        + f" would become about {_n(projected)} characters."
-        + f" What we will send would {verb} from about {_n(_tokens(report.gathered_chars))} tokens"
-        + f" to about {_n(_tokens(after))}."
-    )
-
-
-def _compact_observed(report):
-    """Characters of the raw log before the last measured reply, per reported token."""
-    if not report.measured:
-        return "No reply has a stored prompt count, so there is no measured characters-per-token."
-    rate = report.raw_before_measured / int(report.measured)
-    return (
-        f"The prompt and the messages before the last measured reply are {_n(report.raw_before_measured)} characters. "
-        f"That reply measured {_n(int(report.measured))} prompt tokens, {rate:.1f} characters per token. "
-        f"Estimates on this page use {CHARS_PER_TOKEN}."
-    )
-
-
-def _compact_next(report):
-    if report.state == "ready" and report.next_kind == "opening":
-        sentence = (
-            f"The next clump is the opening of {_n(report.next_need)} assistant replies. "
-            f"The record would be stored on message {report.next_record_id}."
-        )
-    elif report.state == "ready":
-        sentence = (
-            f"The next clump is {_n(report.next_need)} assistant replies. "
-            f"The record would be stored on message {report.next_record_id}."
-        )
-    elif report.state == "short":
-        sentence = (
-            f"The next clump needs {_n(report.next_need)} assistant replies. "
-            f"{_n(report.unfinished)} are outside the tail."
-        )
-    elif report.state == "blocked":
-        sentence = "Nulls are stored without a record. A pass will not skip ahead."
-    elif report.state == "hole":
-        sentence = "A stored compact sits inside the next clump. A pass will not skip ahead."
-    else:
-        sentence = "Every assistant reply outside the raw tail already has a compact."
-    if report.stored_after and report.state == "ready":
-        sentence += f" {_n(report.stored_after)} stored replies sit further down and are not in the remaining count."
-    if report.leftover_replies and report.state == "ready":
-        sentence += (
-            f" {_n(report.leftover_replies)} assistant replies remain outside the tail"
-            f" after the full clumps, {_n(report.leftover_chars)} characters, and wait."
-        )
-    return sentence
-
-
-def _compact_floor(report):
-    if report.full_chars == 0:
-        return None
-    floor = report.gathered_chars - report.full_chars
-    return (
-        f"If those remaining full-clump replies contributed nothing, what we will send would be "
-        f"about {_n(_tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored records would remain."
-    )
-
-
-def _l2_note(report):
-    """A ratio sentence once an L2 exists. Until then the gross size is not guessed."""
-    if report.l2_anchors == 0 and report.l2_available_chars:
-        return (
-            "No stored L2 yet, so the available figure is the size of that prefix. "
-            "The object that would replace it is not guessed."
-        )
-    if report.l2_anchors == 0 or report.l2_omitted_chars == 0:
-        return None
-    percent = 100 * report.l2_chars / report.l2_omitted_chars
-    sentence = (
-        f"Stored L2 objects are {percent:.1f}% of the user lines and records they replaced "
-        f"({_n(report.l2_chars)} of {_n(report.l2_omitted_chars)} characters)."
-    )
-    if report.l2_available_chars == 0:
-        return sentence + " No full L2 group is left to estimate."
-    projected = round(report.l2_available_chars * report.l2_chars / report.l2_omitted_chars)
-    return (
-        sentence
-        + f" At that ratio, the {_n(report.l2_available_chars)} characters still available"
-        + f" would become about {_n(projected)} characters."
-    )
-
-
 def _render_compact(conv):
     cfg = _cfg()
-    report = conv.compaction_report(
+    report = compaction_report(
+        conv,
         int(cfg.compaction.raw_messages),
         int(cfg.compaction.opening_assistants),
         int(cfg.compaction.clump_assistants),
@@ -564,7 +418,7 @@ async def _compact_one(conv):
     delta = _tokens(original - len(accepted.text))
     saved = _saved_phrase(delta)
     fresh = Conversation.load(conv.id)
-    remaining = fresh.compaction_report(raw_tail, opening, clump_size).clumps_remaining
+    remaining = compaction_report(fresh, raw_tail, opening, clump_size).clumps_remaining
     _LOGGER.info(
         f"Compact committed conversation={conv.id} record={clump.record_id} "
         f"folded={folded} saved_tokens={delta} remaining={remaining}"
@@ -629,7 +483,8 @@ async def _l2_one(conv):
     delta = _tokens(group.gross_chars - len(accepted.text))
     saved = _saved_phrase(delta)
     fresh = Conversation.load(conv.id)
-    remaining = fresh.compaction_report(
+    remaining = compaction_report(
+        fresh,
         raw_tail,
         int(cfg.compaction.opening_assistants),
         int(cfg.compaction.clump_assistants),
