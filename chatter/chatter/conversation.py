@@ -198,10 +198,10 @@ class Conversation:
         return rows
 
     def display_messages(self):
-        """Yield this log oldest first, for the page.
+        """Yield this conversation oldest first, for the page.
 
-        The page shows each row's content. A stored compact is not the text
-        to render.
+        The page shows each row's content as written. Compactions are
+        not shown.
         """
         yield from self._rows_oldest_first()
 

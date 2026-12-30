@@ -14,9 +14,6 @@
    prompt_tokens is the prompt count from the completion that wrote an
    assistant reply. User rows leave it empty.
 
-   compact and l2 on messages are the old home of compaction. They are
-   being replaced by the compactions table and will be dropped.
-
    A compaction is one object the compressor returned, over a range of
    messages. The range is the compressor's input. For level 1 it runs
    from the user lines before the first folded reply through the reply
@@ -59,8 +56,6 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT NOT NULL,
     model TEXT,
     created_at TEXT NOT NULL,
-    compact TEXT,
-    l2 TEXT,
     prompt_tokens INTEGER
 );
 
