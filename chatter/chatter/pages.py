@@ -1,8 +1,8 @@
-"""Quart routes. GET renders ezt. POST /do-* mutates, then 303 See Other.
+"""Quart routes for the chat. GET renders ezt. POST /do-* mutates, then 303 See Other.
 
-/do-extract renders the page. /do-compact returns JSON for one clump.
-/do-l2-compact returns JSON for one L2 span. The routes are registered
-on chatter.APP when this module is imported.
+/do-extract renders the page. The compaction page and its two POSTs are
+in compact_page. The routes are registered on chatter.APP when this
+module is imported.
 """
 
 from __future__ import annotations
@@ -17,18 +17,6 @@ import quart
 from box import Box
 
 from chatter import APP
-from chatter.compact_page import (
-    _compact_floor,
-    _compact_next,
-    _compact_observed,
-    _compact_projection,
-    _compact_status,
-    _l2_note,
-    _n,
-    _saved_phrase,
-    _tokens,
-    compaction_report,
-)
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import prompts
@@ -187,133 +175,6 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     )
 
 
-def _render_compact(conv):
-    cfg = _cfg()
-    compactor = APP.compactor
-    report = compaction_report(
-        conv,
-        compactor.raw_tail,
-        compactor.opening_assistants,
-        compactor.clump_assistants,
-        compactor.l2_records,
-    )
-    model_id = report.model_id or str(cfg.models[0].id).strip()
-    model = _model(cfg, model_id)
-    label = model.label if model is not None else model_id
-    limit = model.get("working_tokens") if model is not None else None
-    clumps = []
-    for clump in report.clumps:
-        if clump.original_chars:
-            percent = f"{100 * clump.record_chars / clump.original_chars:.1f}%"
-        else:
-            percent = "n/a"
-        clumps.append(Box(
-            record_id=clump.record_id,
-            folded=clump.folded,
-            original=_n(clump.original_chars),
-            record=_n(clump.record_chars),
-            percent=percent,
-        ))
-    spans = []
-    for span in report.l2_spans:
-        spans.append(Box(
-            anchor_id=span.anchor_id,
-            records=_n(span.records),
-            users=_n(span.users),
-            omitted=_n(span.omitted_chars),
-            l2=_n(span.l2_chars),
-            sent="no" if span.in_tail else "yes",
-        ))
-    measured = _n(int(report.measured)) if report.measured else "none"
-    window = _n(int(limit)) if limit else "not set"
-    if limit and report.measured:
-        gap = int(report.measured) - int(limit)
-        if gap > 0:
-            headroom = f"{_n(gap)} over"
-        elif gap < 0:
-            headroom = f"{_n(-gap)} under"
-        else:
-            headroom = "at the window"
-    elif not limit:
-        headroom = "no window"
-    else:
-        headroom = "no count"
-    user_avg = report.user_chars // report.users if report.users else 0
-    assistant_avg = report.assistant_chars // report.assistants if report.assistants else 0
-    stats = Box(
-        status=_compact_status(report, limit),
-        model_label=label,
-        model_id=model_id,
-        compressor=compactor.model,
-        raw_messages=_n(compactor.raw_tail),
-        opening=_n(compactor.opening_assistants),
-        clump=_n(compactor.clump_assistants),
-        l2_records=_n(compactor.l2_records),
-        measured=measured,
-        window=window,
-        headroom=headroom,
-        gathered_messages=_n(report.gathered_messages),
-        gathered_tokens=_n(_tokens(report.gathered_chars)),
-        gathered_chars=_n(report.gathered_chars),
-        messages=_n(report.messages),
-        users=_n(report.users),
-        assistants=_n(report.assistants),
-        own_messages=_n(report.own_messages),
-        inherited_messages=_n(report.inherited_messages),
-        prompt_chars=_n(report.prompt_chars),
-        user_chars=_n(report.user_chars),
-        assistant_chars=_n(report.assistant_chars),
-        user_avg=_n(user_avg),
-        assistant_avg=_n(assistant_avg),
-        before_user_messages=_n(report.before_user_messages),
-        before_user_chars=_n(report.before_user_chars),
-        before_user_tokens=_n(_tokens(report.before_user_chars)),
-        before_raw_messages=_n(report.before_raw_messages),
-        before_raw_chars=_n(report.before_raw_chars),
-        before_raw_tokens=_n(_tokens(report.before_raw_chars)),
-        record_messages=_n(report.record_messages),
-        sent_record_chars=_n(report.sent_record_chars),
-        sent_record_tokens=_n(_tokens(report.sent_record_chars)),
-        l2_anchors=_n(report.l2_anchors),
-        l2_chars=_n(report.l2_chars),
-        l2_tokens=_n(_tokens(report.l2_chars)),
-        covered_messages=_n(report.covered_messages),
-        covered_chars=_n(report.covered_chars),
-        l1_saved=_saved_phrase(_tokens(report.replaced_chars - report.record_chars)),
-        l1_available=f"{_n(_tokens(report.full_chars))} tokens",
-        l2_saved=_saved_phrase(_tokens(report.l2_saved_chars)),
-        l2_available=f"{_n(_tokens(report.l2_available_chars))} tokens",
-        prompt_tokens_est=_n(_tokens(report.prompt_chars)),
-        skipped_nulls=_n(report.skipped_nulls),
-        skipped_chars=_n(report.skipped_chars),
-        tail_messages=_n(report.tail_messages),
-        tail_chars=_n(report.tail_chars),
-        tail_tokens=_n(_tokens(report.tail_chars)),
-        tail_assistants=_n(report.tail_assistants),
-        tail_users=_n(report.tail_messages - report.tail_assistants),
-        eligible=_n(report.eligible),
-        folded=_n(report.folded),
-        records=_n(report.records),
-        unfinished=_n(report.unfinished),
-        unfinished_chars=_n(report.unfinished_chars),
-        clumps_remaining=_n(report.clumps_remaining),
-        next_line=_compact_next(report),
-        projection=_compact_projection(report),
-        observed=_compact_observed(report),
-        floor=_compact_floor(report),
-        has_records=ezt.boolean(report.clumps),
-        clumps=clumps,
-        has_l2=ezt.boolean(report.l2_spans),
-        spans=spans,
-        l2_note=_l2_note(report),
-        can_run=ezt.boolean(report.state == "ready"),
-        can_l2=ezt.boolean(report.l2_groups_remaining),
-        idle=ezt.boolean(report.state != "ready" and not report.l2_groups_remaining),
-    )
-    page = _page(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
-    return _render("compact.ezt", page)
-
-
 def _render_conversation(conv, *, extraction=None, notice=None):
     cfg = _cfg()
     messages = []
@@ -357,44 +218,6 @@ def _render_conversation(conv, *, extraction=None, notice=None):
     return _render("conversation.ezt", page)
 
 
-async def _compact_one(conv):
-    """Compact one clump and answer the page. The work is the Compactor's."""
-    compactor = APP.compactor
-    result = await compactor.run_clump(conv)
-    if "reason" in result:
-        return quart.jsonify(**result)
-    fresh = Conversation.load(conv.id)
-    remaining = compaction_report(
-        fresh, compactor.raw_tail, compactor.opening_assistants, compactor.clump_assistants,
-    ).clumps_remaining
-    return quart.jsonify(
-        record_id=result.record_id,
-        folded=result.folded,
-        duration=result.duration,
-        remaining=remaining,
-        saved=_saved_phrase(result.saved_tokens),
-    )
-
-
-async def _l2_one(conv):
-    """Compact one L2 span and answer the page. The work is the Compactor's."""
-    compactor = APP.compactor
-    result = await compactor.run_l2(conv)
-    if "reason" in result:
-        return quart.jsonify(**result)
-    fresh = Conversation.load(conv.id)
-    remaining = compaction_report(
-        fresh, compactor.raw_tail, compactor.opening_assistants,
-        compactor.clump_assistants, compactor.l2_records,
-    ).l2_groups_remaining
-    return quart.jsonify(
-        anchor_id=result.anchor_id,
-        duration=result.duration,
-        remaining=remaining,
-        saved=_saved_phrase(result.saved_tokens),
-    )
-
-
 def _tweak(conversation_id):
     """The in-memory prompt tweak for this conversation, or None."""
     return APP.tweaks.get(conversation_id) or None
@@ -428,48 +251,6 @@ async def conversation(conversation_id: int):
     if conv is None:
         return "No such conversation", 404
     return _render_conversation(conv)
-
-
-@APP.get("/c/<int:conversation_id>/compact")
-async def compact_dashboard(conversation_id: int):
-    conv = Conversation.load(conversation_id)
-    if conv is None:
-        return "No such conversation", 404
-    return _render_compact(conv)
-
-
-@APP.post("/do-compact")
-async def do_compact():
-    form = await quart.request.form
-    conversation_id = int(form.get("conversation_id") or 0)
-    conv = Conversation.load(conversation_id)
-    if conv is None:
-        return "No such conversation", 404
-    running = APP.compacting
-    if conversation_id in running:
-        return quart.jsonify(reason="already running"), 409
-    running.add(conversation_id)
-    try:
-        return await _compact_one(conv)
-    finally:
-        running.discard(conversation_id)
-
-
-@APP.post("/do-l2-compact")
-async def do_l2_compact():
-    form = await quart.request.form
-    conversation_id = int(form.get("conversation_id") or 0)
-    conv = Conversation.load(conversation_id)
-    if conv is None:
-        return "No such conversation", 404
-    running = APP.compacting
-    if conversation_id in running:
-        return quart.jsonify(reason="already running"), 409
-    running.add(conversation_id)
-    try:
-        return await _l2_one(conv)
-    finally:
-        running.discard(conversation_id)
 
 
 @APP.post("/do-create-conversation")

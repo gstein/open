@@ -38,6 +38,7 @@ CFG = Box(yaml.safe_load(open(_cfg_path)))
 
 def create_app():
     """Open SQLite, configure APP, import the routes. CFG is already loaded."""
+    from chatter import compact_page  # noqa: F401  its routes register on import
     from chatter import db as dbmod
     from chatter import pages
     from chatter import prompts
