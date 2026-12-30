@@ -152,20 +152,6 @@ def _json_object(text):
     return isinstance(value, dict)
 
 
-def _completion_text(row):
-    """Text an older assistant row contributes to a chat completion.
-
-    None means the row adds nothing. The text null marks a clump member
-    whose record sits on a later reply. Any other stored compact is sent
-    as its text. The page does not use this.
-    """
-    if row.role == "assistant" and row.compact == "null":
-        return None
-    if row.role == "assistant" and row.compact:
-        return row.compact
-    return row.content
-
-
 class Conversation:
     """This conversation as the caller sees it.
 
@@ -178,6 +164,55 @@ class Conversation:
 
     def __getattr__(self, name):
         return getattr(self._row, name)
+
+    def segments(self):
+        """The chain of rows that makes up this conversation, newest first.
+
+        Each is Box(conversation_id, cut). cut is None for this
+        conversation's own rows. For each ancestor it is the fork's
+        fork_message_id: rows of that ancestor at or before the cut are
+        part of this conversation. A missing cut ends the chain. Read from
+        the conversations table alone, so whether any message belongs to
+        this conversation is one lookup here, without reading the rows.
+        """
+        out = []
+        conv = self._row
+        cut = None
+        while conv is not None:
+            out.append(Box(conversation_id=conv.id, cut=cut))
+            if not conv.parent_id or conv.fork_message_id is None:
+                break
+            cut = conv.fork_message_id
+            conv = dbmod.db().q_conversation.first_row(conv.parent_id)
+        return out
+
+    def _applicable(self):
+        """Compactions this conversation applies, keyed by last_id, as Box(l1, l2).
+
+        A compaction applies when both ends of its range belong to this
+        conversation. Message ids interleave across sibling forks, but two
+        conversations that both hold last_id share every row between
+        first_id and last_id, so the two ends are enough. The raw tail is
+        not considered here: the walk drops an anchor that falls inside it.
+        """
+        cuts = {seg.conversation_id: seg.cut for seg in self.segments()}
+
+        def ours(message_id, conversation_id):
+            if conversation_id not in cuts:
+                return False
+            cut = cuts[conversation_id]
+            return cut is None or message_id <= cut
+
+        out = {}
+        dbmod.db().q_compactions.perform()
+        for item in dbmod.db().q_compactions:
+            if not ours(item.first_id, item.first_conversation_id):
+                continue
+            if not ours(item.last_id, item.last_conversation_id):
+                continue
+            slot = out.setdefault(item.last_id, Box(l1=None, l2=None))
+            slot["l1" if item.level == 1 else "l2"] = item
+        return out
 
     @classmethod
     def load(cls, conversation_id):
@@ -200,26 +235,62 @@ class Conversation:
         return cls.load(row.id)
 
     def messages(self):
-        """Yield this conversation's messages, latest first.
+        """Yield this conversation's messages, latest first, from the cursor.
 
         Start on this conversation. When its own rows run out, cross to the
-        parent and keep only rows at or before this fork's cut. A missing cut
-        means the parent chain is empty. The next cross uses the parent's cut,
-        so a tail that fork already left out stays left out.
+        parent and keep only rows at or before this fork's cut. The next
+        cross uses the parent's cut, so a tail that fork already left out
+        stays left out. Rows stream from the statement's cursor, so a
+        caller that stops early reads no further. The two message cursors
+        are shared: nothing may run them again until this walk is done,
+        and the loop below is not a yield from, which would close the
+        shared cursor when a caller stops early.
         """
-        conv = self._row
-        cut = None
-        while conv is not None:
-            if cut is None:
-                dbmod.db().q_messages_desc.perform(conv.id)
-                yield from dbmod.db().q_messages_desc.fetchall()
+        for seg in self.segments():
+            if seg.cut is None:
+                cursor = dbmod.db().q_messages_desc
+                cursor.perform(seg.conversation_id)
             else:
-                dbmod.db().q_messages_through.perform(conv.id, cut)
-                yield from dbmod.db().q_messages_through.fetchall()
-            if not conv.parent_id or conv.fork_message_id is None:
-                return
-            cut = conv.fork_message_id
-            conv = dbmod.db().q_conversation.first_row(conv.parent_id)
+                cursor = dbmod.db().q_messages_through
+                cursor.perform(seg.conversation_id, seg.cut)
+            for row in cursor:
+                yield row
+
+    def walk(self, raw_tail, omit_from=None):
+        """Yield Box(row, in_tail, l1, l2) for this conversation, newest first.
+
+        Two callers. Send walks the whole conversation, with omit_from
+        None. Regenerate and edit rebuild the request as it stood before
+        an earlier user message: they pass that message's id as omit_from,
+        and the walk drops that row and every newer row before it starts
+        counting the tail. Both found that id in this conversation a
+        moment earlier, so a walk that never meets it raises ValueError
+        rather than quietly sending everything.
+
+        l1 and l2 are the compactions anchored on this row that this
+        conversation applies, or None. An anchor inside the raw tail is
+        dropped, so the tail always goes as written. Consumers decide what
+        a compaction replaces: the walk only names it.
+        """
+        applicable = self._applicable()
+        seen = omit_from is None
+        counted = 0
+        for row in self.messages():
+            if not seen:
+                if row.id == omit_from:
+                    seen = True
+                continue
+            in_tail = counted < raw_tail
+            counted += 1
+            anchored = None if in_tail else applicable.get(row.id)
+            yield Box(
+                row=row,
+                in_tail=in_tail,
+                l1=anchored and anchored.l1,
+                l2=anchored and anchored.l2,
+            )
+        if not seen:
+            raise ValueError(f"message {omit_from} is not in this conversation")
 
     def last_id(self):
         """The latest message in this log, or None when it is empty."""
@@ -292,38 +363,39 @@ class Conversation:
 
         The system message is this conversation's stored prompt. omit_from
         drops that row and every newer row, then the tail is counted on what
-        remains. The last raw_tail stored messages use content, even when an
-        L2 sits on one of them. Older than that, walk back through user lines,
-        first-level records, and assistant text still raw, skipping the text
-        null, until the newest L2 anchor outside the tail. From that anchor
-        to the origin, only the L2 objects are sent. The request is that
-        selection oldest first. A tweak, when set, is a second system message
-        after that log and before the new user line. user_text is appended
-        last, so it does not push a stored message into the compacted prefix.
-        When an assistant turn in that list is a JSON object, a system
-        message after the tweak and before the new user line says the reply
-        is prose.
+        remains. The last raw_tail stored messages go as written. Older
+        than that, the walk is newest first: an L2 anchor sends its body
+        and nothing else back to its first_id; an L1 anchor sends its body
+        in place of the assistant replies back to its first_id, and the
+        user lines among them as written; any other row goes as written.
+        The request is that selection oldest first. A tweak, when set, is a
+        second system message after that log and before the new user line.
+        user_text is appended last, so it does not push a stored message
+        into the compacted prefix. When an assistant turn in that list is
+        a JSON object, a system message after the tweak and before the new
+        user line says the reply is prose.
         """
-        rows = self._rows_oldest_first(omit_from)
-        older_count = max(0, len(rows) - raw_tail)
-        anchor_at = None
-        for i in range(older_count):
-            row = rows[i]
-            if row.role == "assistant" and row.l2:
-                anchor_at = i
-        messages = [{"role": "system", "content": self.prompt_text}]
-        for i, row in enumerate(rows):
-            if anchor_at is not None and i <= anchor_at:
-                if row.role == "assistant" and row.l2:
-                    messages.append({"role": "assistant", "content": row.l2})
-                continue
-            if i < older_count:
-                text = _completion_text(row)
-                if text is None:
+        history = deque()
+        skip_to = None
+        skip_users = False
+        for step in self.walk(raw_tail, omit_from):
+            row = step.row
+            if skip_to is not None and row.id >= skip_to:
+                if skip_users or row.role == "assistant":
                     continue
+                history.appendleft({"role": row.role, "content": row.content})
+                continue
+            skip_to = None
+            if step.l2 is not None:
+                history.appendleft({"role": "assistant", "content": step.l2.body})
+                skip_to, skip_users = step.l2.first_id, True
+            elif step.l1 is not None:
+                history.appendleft({"role": "assistant", "content": step.l1.body})
+                skip_to, skip_users = step.l1.first_id, False
             else:
-                text = row.content
-            messages.append({"role": row.role, "content": text})
+                history.appendleft({"role": row.role, "content": row.content})
+        messages = [{"role": "system", "content": self.prompt_text}]
+        messages.extend(history)
         tweak = (tweak or "").strip()
         if tweak:
             messages.append({"role": "system", "content": tweak})

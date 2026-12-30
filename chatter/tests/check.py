@@ -101,8 +101,16 @@ def _insert(conversation_id, role, content, model=None, prompt_tokens=None):
     return dbmod.db().q_last_id.first_row().id
 
 
+def _compaction(level, first_id, last_id, body, prior_id=None, run_in=None):
+    """Store one compaction over a range. Returns its id."""
+    return dbmod.db().c_insert_compaction.first_row(
+        level, first_id, last_id, prior_id, body, None, "~alias",
+        None, None, None, None, run_in, dbmod.now_local(),
+    ).id
+
+
 def test_collectors():
-    """Display stays raw. Completion uses a compact only outside the tail."""
+    """Display stays raw. Completion uses a compaction only outside the tail."""
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
@@ -114,8 +122,11 @@ def test_collectors():
             _insert(conv.id, "user", "u3"),
             _insert(conv.id, "assistant", "a3", "m"),
         ]
+        # The columns still drive next_clump. The table drives the request.
         dbmod.db().c_set_compact.perform("RECORD1", ids[1])
         dbmod.db().c_set_compact.perform("RECORD3", ids[5])
+        _compaction(1, ids[0], ids[1], "RECORD1")
+        _compaction(1, ids[4], ids[5], "RECORD3")
 
         shown = list(conv.display_messages())
         assert [row.content for row in shown] == ["u1", "a1", "u2", "a2", "u3", "a3"]
@@ -204,7 +215,7 @@ def test_record_note():
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
         user_id = _insert(conv.id, "user", "u1")
         reply_id = _insert(conv.id, "assistant", "a1", "m")
-        dbmod.db().c_set_compact.perform(_record(), reply_id)
+        _compaction(1, user_id, reply_id, _record())
         sent = conv.completion_messages("u2", raw_tail=0)
         assert sent[-3]["content"] == _record()
         assert sent[-2] == {"role": "system", "content": conversation._RECORD_NOTE}
@@ -216,6 +227,88 @@ def test_record_note():
         prose = conv.completion_messages("u2", omit_from=user_id, raw_tail=0)
         assert prose[-1] == {"role": "user", "content": "u2"}
         assert conversation._RECORD_NOTE not in [message["content"] for message in prose]
+
+
+def test_straddle():
+    """A range that crosses a fork cut applies on the side that holds both ends."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dbmod.open_db(Path(tmp) / "chats.db")
+        parent = Conversation.create("Parent", "Helpful", "P")
+        p = [
+            _insert(parent.id, "user", "u1"),
+            _insert(parent.id, "assistant", "a1", "m"),
+            _insert(parent.id, "user", "u2"),
+            _insert(parent.id, "assistant", "a2", "m"),
+        ]
+        fork = parent.fork("Fork", "Helpful", "P", p[3])
+        _insert(fork.id, "user", "u3")
+        fork_reply = _insert(fork.id, "assistant", "a3", "m")
+
+        # Compacted from the fork: the range starts on the parent's rows.
+        _compaction(1, p[0], fork_reply, "FORKREC", run_in=fork.id)
+        assert fork.completion_messages("next", raw_tail=0) == [
+            {"role": "system", "content": "P"},
+            {"role": "user", "content": "u1"},
+            {"role": "user", "content": "u2"},
+            {"role": "user", "content": "u3"},
+            {"role": "assistant", "content": "FORKREC"},
+            {"role": "user", "content": "next"},
+        ]
+        # The parent lacks the anchor, so it sends those replies as written.
+        raw_parent = [
+            {"role": "system", "content": "P"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+        ]
+        assert parent.completion_messages("next", raw_tail=0) == raw_parent + [
+            {"role": "user", "content": "next"},
+        ]
+
+        # The parent carries on and compacts the same shared rows into its own range.
+        _insert(parent.id, "user", "u3p")
+        parent_reply = _insert(parent.id, "assistant", "a3p", "m")
+        _compaction(1, p[0], parent_reply, "PARENTREC", run_in=parent.id)
+        assert parent.completion_messages("next", raw_tail=0) == [
+            {"role": "system", "content": "P"},
+            {"role": "user", "content": "u1"},
+            {"role": "user", "content": "u2"},
+            {"role": "user", "content": "u3p"},
+            {"role": "assistant", "content": "PARENTREC"},
+            {"role": "user", "content": "next"},
+        ]
+        assert fork.completion_messages("next", raw_tail=0)[4] == {
+            "role": "assistant", "content": "FORKREC",
+        }
+
+        # A fork of the fork, cut after the anchor, holds both ends too.
+        grand = fork.fork("Grand", "Helpful", "P", fork_reply)
+        _insert(grand.id, "user", "g1")
+        assert grand.completion_messages("next", raw_tail=0) == [
+            {"role": "system", "content": "P"},
+            {"role": "user", "content": "u1"},
+            {"role": "user", "content": "u2"},
+            {"role": "user", "content": "u3"},
+            {"role": "assistant", "content": "FORKREC"},
+            {"role": "user", "content": "g1"},
+            {"role": "user", "content": "next"},
+        ]
+
+        # An L2 over the same straddling range wins where it applies.
+        _compaction(2, p[0], fork_reply, "L2FORK", run_in=fork.id)
+        assert fork.completion_messages("next", raw_tail=0) == [
+            {"role": "system", "content": "P"},
+            {"role": "assistant", "content": "L2FORK"},
+            {"role": "user", "content": "next"},
+        ]
+        assert parent.completion_messages("next", raw_tail=0)[4] == {
+            "role": "assistant", "content": "PARENTREC",
+        }
+        # The anchor's segments: the fork's own rows, then the parent to its cut.
+        assert [(seg.conversation_id, seg.cut) for seg in grand.segments()] == [
+            (grand.id, None), (fork.id, fork_reply), (parent.id, p[3]),
+        ]
 
 
 def test_clumps():
@@ -244,6 +337,7 @@ def test_clumps():
 
         dbmod.db().c_set_compact.perform("null", reply_ids[0])
         dbmod.db().c_set_compact.perform("OBJECT", reply_ids[1])
+        _compaction(1, ids[0], reply_ids[1], "OBJECT")
         assert [row.content for row in conv.display_messages()][:2] == ["u1", "a1"]
         sent = conv.completion_messages("u6", raw_tail=2)
         assert sent == [
@@ -275,10 +369,19 @@ def test_clumps():
         dbmod.db().c_set_compact.perform("OBJECT2", reply_ids[3])
         assert conv.next_clump(2, 2, 2) is None
 
-        # The tail stays raw even when its compact is null.
+        # The tail stays raw even when a compaction is anchored inside it.
         dbmod.db().c_set_compact.perform("null", reply_ids[4])
+        _compaction(1, ids[8], reply_ids[4], "TAILOBJ")
         tailed = conv.completion_messages("u6", raw_tail=2)
-        assert tailed[-2] == {"role": "assistant", "content": "a5"}
+        assert tailed[-3:] == [
+            {"role": "user", "content": "u5"},
+            {"role": "assistant", "content": "a5"},
+            {"role": "user", "content": "u6"},
+        ]
+        assert conv.completion_messages("u6", raw_tail=0)[-2:] == [
+            {"role": "assistant", "content": "TAILOBJ"},
+            {"role": "user", "content": "u6"},
+        ]
 
         half = Conversation.create("Half", "Helpful", "Be helpful.")
         _insert(half.id, "user", "u1")
@@ -1106,6 +1209,7 @@ def test_l2_gather():
         reply = ids[1::2]
         for n, reply_id in enumerate(reply, start=1):
             dbmod.db().c_set_compact.perform(f"R{n}", reply_id)
+            _compaction(1, ids[2 * (n - 1)], reply_id, f"R{n}")
 
         waiting = conv.next_l2(0, 2)
         assert waiting.anchor_id == reply[1]
@@ -1122,6 +1226,7 @@ def test_l2_gather():
         assert both.l2_state == "ready"
 
         dbmod.db().c_set_l2.perform("SPAN", reply[1])
+        span_id = _compaction(2, ids[0], reply[1], "SPAN")
         sent = conv.completion_messages("next", raw_tail=0)
         assert sent == [
             {"role": "system", "content": "P"},
@@ -1161,6 +1266,7 @@ def test_l2_gather():
         assert folded.l2_spans[0].in_tail is False
 
         dbmod.db().c_set_l2.perform("SPAN2", reply[3])
+        _compaction(2, ids[4], reply[3], "SPAN2", prior_id=span_id)
         assert conv.completion_messages("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "SPAN"},
@@ -1195,6 +1301,10 @@ def test_l2_gather():
         dbmod.db().c_set_compact.perform("R1", outside)
         dbmod.db().c_set_compact.perform("R2", inside)
         dbmod.db().c_set_l2.perform("TAIL", inside)
+        first_user = outside - 1
+        _compaction(1, first_user, outside, "R1")
+        _compaction(1, inside - 1, inside, "R2")
+        _compaction(2, first_user, inside, "TAIL")
         assert tailed.next_l2(2, 1) is None
         assert tailed.completion_messages("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
@@ -1205,6 +1315,7 @@ def test_l2_gather():
             {"role": "user", "content": "next"},
         ]
         dbmod.db().c_set_l2.perform("OLD", outside)
+        _compaction(2, first_user, outside, "OLD")
         assert tailed.completion_messages("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "OLD"},
@@ -1614,13 +1725,14 @@ def test_compaction_tables():
         else:
             raise AssertionError("a second body for the same range should be refused")
 
-        db.q_compactions_between.perform(ids[0], ids[5])
-        found = db.q_compactions_between.fetchall()
+        db.q_compactions.perform()
+        found = db.q_compactions.fetchall()
         assert [(row.id, row.level, row.first_id, row.last_id, row.prior_id) for row in found] == [
             (first, 1, ids[0], ids[3], None),
             (second, 1, ids[4], ids[5], first),
         ]
         assert found[0].first_conversation_id == conv.id
+        assert found[0].last_conversation_id == conv.id
         assert found[0].model == "alias-2026"
         assert found[1].model is None
 
@@ -1640,6 +1752,7 @@ def main():
     test_compaction_tables()
     test_collectors()
     test_record_note()
+    test_straddle()
     test_clumps()
     test_clump_request()
     test_l2_request()

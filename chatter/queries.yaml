@@ -42,8 +42,12 @@ chatter:
        model, prompt_tokens, completion_tokens, duration_ms, run_in, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING id
-  q_compactions_between: |
-    SELECT c.*, m.conversation_id AS first_conversation_id
-    FROM compactions c JOIN messages m ON m.id = c.first_id
-    WHERE c.last_id BETWEEN ? AND ?
+  # Every compaction, with the conversation that owns each end of its range,
+  # so a log can decide which apply without reading the rows in between.
+  q_compactions: |
+    SELECT c.*, f.conversation_id AS first_conversation_id,
+           l.conversation_id AS last_conversation_id
+    FROM compactions c
+      JOIN messages f ON f.id = c.first_id
+      JOIN messages l ON l.id = c.last_id
     ORDER BY c.last_id, c.level
