@@ -215,48 +215,68 @@
   var live = document.getElementById("compact-live");
   var log = document.getElementById("compact-log");
 
-  function show(el) {
-    el.classList.remove("d-none");
-  }
   function line(text) {
     var item = document.createElement("li");
     item.textContent = text;
     log.appendChild(item);
   }
-  function watch(button, path, busy, finish) {
+  function hold() {
+    if (start) {
+      start.disabled = true;
+    }
+    if (l2) {
+      l2.disabled = true;
+    }
+  }
+  // A stored result says what is left, and each button follows its own
+  // count. After a failure nothing is known, so both buttons come back.
+  function settle(payload) {
+    if (start) {
+      start.disabled = payload ? !payload.clumps_remaining : false;
+    }
+    if (l2) {
+      l2.disabled = payload ? !payload.spans_remaining : false;
+    }
+  }
+  function watch(button, path, working, finish) {
     button.addEventListener("click", function () {
-      if (start) {
-        start.disabled = true;
-      }
-      if (l2) {
-        l2.disabled = true;
-      }
-      show(live);
-      live.textContent = busy;
+      hold();
+      live.classList.remove("d-none");
+      live.textContent = working;
       var body = new FormData();
       body.append("conversation_id", button.dataset.conversation);
       fetch(path, {method: "POST", body: body}).then(function (response) {
-        return response.json();
-      }).then(function (payload) {
+        return response.json().then(function (payload) {
+          return {status: response.status, payload: payload};
+        }, function () {
+          return {status: response.status, payload: null};
+        });
+      }).then(function (reply) {
+        var payload = reply.payload;
+        if (!payload) {
+          live.textContent = "The server answered HTTP " + reply.status + " with no result.";
+          settle(null);
+          return;
+        }
         if (payload.reason) {
-          if (payload.record_id) {
-            line("Message " + payload.record_id + " was not stored. " + payload.reason);
-          }
-          if (payload.anchor_id) {
-            line("Message " + payload.anchor_id + " was not stored. " + payload.reason);
+          var about = payload.record_id || payload.anchor_id;
+          if (about) {
+            line("Message " + about + " was not stored. " + payload.reason);
           }
           live.textContent = payload.reason;
+          settle(null);
           return;
         }
         line(finish(payload));
-        if (payload.remaining) {
-          button.disabled = false;
+        settle(payload);
+        if (payload.clumps_remaining || payload.spans_remaining) {
           live.textContent = "Click again for the next. Reload to refresh the counts.";
-          return;
+        } else {
+          live.textContent = "Nothing further is waiting. Reload to see the column.";
         }
-        live.textContent = "Nothing further is waiting. Reload to see the column.";
       }).catch(function () {
-        live.textContent = "The request failed. Reload to see the column.";
+        live.textContent = "The request did not complete. Reload to see the column.";
+        settle(null);
       });
     });
   }
@@ -266,7 +286,7 @@
         + " stored. Folded " + payload.folded
         + ". " + payload.saved
         + ". " + payload.duration + " seconds. "
-        + payload.remaining + " full clumps left.";
+        + payload.clumps_remaining + " full clumps left.";
     });
   }
   if (l2) {
@@ -274,7 +294,7 @@
       return "Message " + payload.anchor_id
         + " stored. " + payload.saved
         + ". " + payload.duration + " seconds. "
-        + payload.remaining + " full spans left.";
+        + payload.spans_remaining + " full spans left.";
     });
   }
 })();

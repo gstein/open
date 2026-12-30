@@ -565,41 +565,46 @@ def render_page(conv):
     return render_template("compact.ezt", page)
 
 
+def _remaining(conv):
+    """Both counts after a write, so the page can set both buttons."""
+    compactor = APP.compactor
+    report = compaction_report(
+        Conversation.load(conv.id),
+        compactor.raw_tail,
+        compactor.opening_assistants,
+        compactor.clump_assistants,
+        compactor.l2_records,
+    )
+    return dict(
+        clumps_remaining=report.clumps_remaining,
+        spans_remaining=report.l2_groups_remaining,
+    )
+
+
 async def _compact_one(conv):
     """Compact one clump and answer the page. The work is the Compactor's."""
-    compactor = APP.compactor
-    result = await compactor.run_clump(conv)
+    result = await APP.compactor.run_clump(conv)
     if "reason" in result:
         return quart.jsonify(**result)
-    fresh = Conversation.load(conv.id)
-    remaining = compaction_report(
-        fresh, compactor.raw_tail, compactor.opening_assistants, compactor.clump_assistants,
-    ).clumps_remaining
     return quart.jsonify(
         record_id=result.record_id,
         folded=result.folded,
         duration=result.duration,
-        remaining=remaining,
         saved=saved_phrase(result.saved_tokens),
+        **_remaining(conv),
     )
 
 
 async def _l2_one(conv):
     """Compact one L2 span and answer the page. The work is the Compactor's."""
-    compactor = APP.compactor
-    result = await compactor.run_l2(conv)
+    result = await APP.compactor.run_l2(conv)
     if "reason" in result:
         return quart.jsonify(**result)
-    fresh = Conversation.load(conv.id)
-    remaining = compaction_report(
-        fresh, compactor.raw_tail, compactor.opening_assistants,
-        compactor.clump_assistants, compactor.l2_records,
-    ).l2_groups_remaining
     return quart.jsonify(
         anchor_id=result.anchor_id,
         duration=result.duration,
-        remaining=remaining,
         saved=saved_phrase(result.saved_tokens),
+        **_remaining(conv),
     )
 
 

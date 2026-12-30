@@ -1122,7 +1122,8 @@ async def test_do_compact():
             opened_body = await opened.get_json()
             assert opened_body["record_id"] == reply_ids[1]
             assert opened_body["folded"] == 2
-            assert opened_body["remaining"] == 1
+            assert opened_body["clumps_remaining"] == 1
+            assert opened_body["spans_remaining"] == 0
             assert opened_body["duration"] >= 0
             delta = compact_page.tokens(len("a1") + len("a2") - len(first_text))
             if delta < 0:
@@ -1154,7 +1155,7 @@ async def test_do_compact():
             continued_body = await continued.get_json()
             assert continued_body["record_id"] == reply_ids[3]
             assert continued_body["folded"] == 2
-            assert continued_body["remaining"] == 0
+            assert continued_body["clumps_remaining"] == 0
             later = json.loads(seen[1]["messages"][1]["content"])
             assert later["previous_record"]["clock"] == "evening"
             assert list(later) == ["previous_record", "exchanges"]
@@ -1400,7 +1401,8 @@ async def test_do_l2():
             assert opened.status_code == 200
             opened_body = await opened.get_json()
             assert opened_body["anchor_id"] == reply_ids[1]
-            assert opened_body["remaining"] == 1
+            assert opened_body["spans_remaining"] == 1
+            assert opened_body["clumps_remaining"] == 0
             assert opened_body["duration"] >= 0
             gross = len("u1") + len("u2") + 2 * len(stored_record)
             delta = compact_page.tokens(gross - len(first_text))
@@ -1427,7 +1429,7 @@ async def test_do_l2():
             assert continued.status_code == 200
             continued_body = await continued.get_json()
             assert continued_body["anchor_id"] == reply_ids[3]
-            assert continued_body["remaining"] == 0
+            assert continued_body["spans_remaining"] == 0
             later = json.loads(seen[1]["messages"][1]["content"])
             assert later["previous_l2"]["where"] == "kitchen"
             assert list(later) == ["previous_l2", "span"]
