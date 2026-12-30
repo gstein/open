@@ -69,11 +69,7 @@ def _see_other(path: str):
     return quart.redirect(path, code=303)
 
 
-def _cfg():
-    return APP.cfg
-
-
-def _render(name: str, data) -> str:
+def render_template(name: str, data) -> str:
     template = ezt.Template(str(TEMPLATES / name), base_format=ezt.FORMAT_HTML)
     buf = io.StringIO()
     template.generate(buf, data)
@@ -101,7 +97,7 @@ def _find_prompt(prompt_id: str):
     return None
 
 
-def _model(cfg, model_id: str):
+def find_model(cfg, model_id: str):
     want = model_id.strip()
     for model in cfg.models:
         if str(model.id).strip() == want:
@@ -117,7 +113,7 @@ def _conversation_rows():
     return rows
 
 
-def _page(**kw):
+def page_data(**kw):
     data = Box(flashes=_flashes())
     data.update(kw)
     return data
@@ -159,7 +155,7 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     assistant prompt count has reached it, and a full clump or a full L2
     group is waiting outside the raw tail. The text names both numbers.
     """
-    model = _model(cfg, model_id)
+    model = find_model(cfg, model_id)
     if model is None or prompt_tokens is None:
         return None
     limit = model.get("working_tokens")
@@ -176,7 +172,7 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
 
 
 def _render_conversation(conv, *, extraction=None, notice=None):
-    cfg = _cfg()
+    cfg = APP.cfg
     messages = []
     selected = None
     latest_tokens = None
@@ -199,7 +195,7 @@ def _render_conversation(conv, *, extraction=None, notice=None):
                 break
     compact_reason = _compaction_reason(conv, cfg, selected, latest_tokens)
     tweak = _tweak(conv.id) or ""
-    page = _page(
+    page = page_data(
         title=conv.title,
         conv=conv,
         earlier=earlier,
@@ -215,7 +211,7 @@ def _render_conversation(conv, *, extraction=None, notice=None):
         tweak_set=ezt.boolean(tweak),
         tweak_title=tweak or "No tweak.",
     )
-    return _render("conversation.ezt", page)
+    return render_template("conversation.ezt", page)
 
 
 def _tweak(conversation_id):
@@ -237,12 +233,12 @@ def _history_count(messages):
 
 @APP.get("/")
 async def index():
-    page = _page(
+    page = page_data(
         title="Chatter",
         prompts=prompts.load_prompts(_prompts_dir()),
         conversations=_conversation_rows(),
     )
-    return _render("index.ezt", page)
+    return render_template("index.ezt", page)
 
 
 @APP.get("/c/<int:conversation_id>")
@@ -314,7 +310,7 @@ async def do_delete_conversation():
 @APP.post("/do-send")
 async def do_send():
     form = await quart.request.form
-    cfg = _cfg()
+    cfg = APP.cfg
     conversation_id = int(form.get("conversation_id") or 0)
     conv = Conversation.load(conversation_id)
     if conv is None:
@@ -325,7 +321,7 @@ async def do_send():
         await quart.flash("Write a message first.", "danger")
         return _see_other(back)
     model_id = (form.get("model") or "").strip()
-    if _model(cfg, model_id) is None:
+    if find_model(cfg, model_id) is None:
         await quart.flash(f"Unknown model: {model_id}", "danger")
         return _see_other(back)
 
@@ -385,7 +381,7 @@ async def do_extract():
         {"role": "system", "content": system},
         {"role": "user", "content": material},
     ]
-    cfg = _cfg()
+    cfg = APP.cfg
     transport = APP.http_transport
     _LOGGER.info(f"Extract conversation={conversation_id} character={name}")
     try:
@@ -422,7 +418,7 @@ async def do_fork_prompt():
 @APP.post("/do-regenerate")
 async def do_regenerate():
     form = await quart.request.form
-    cfg = _cfg()
+    cfg = APP.cfg
     conversation_id = int(form.get("conversation_id") or 0)
     conv = Conversation.load(conversation_id)
     if conv is None:
@@ -430,7 +426,7 @@ async def do_regenerate():
     back = f"/c/{conversation_id}"
     message_id = int(form.get("message_id") or 0)
     model_id = (form.get("model") or "").strip()
-    if _model(cfg, model_id) is None:
+    if find_model(cfg, model_id) is None:
         await quart.flash(f"Unknown model: {model_id}", "danger")
         return _see_other(back)
 
@@ -471,7 +467,7 @@ async def do_regenerate():
 @APP.post("/do-edit")
 async def do_edit():
     form = await quart.request.form
-    cfg = _cfg()
+    cfg = APP.cfg
     conversation_id = int(form.get("conversation_id") or 0)
     conv = Conversation.load(conversation_id)
     if conv is None:
@@ -483,7 +479,7 @@ async def do_edit():
         await quart.flash("Write a message first.", "danger")
         return _see_other(back)
     model_id = (form.get("model") or "").strip()
-    if _model(cfg, model_id) is None:
+    if find_model(cfg, model_id) is None:
         await quart.flash(f"Unknown model: {model_id}", "danger")
         return _see_other(back)
     choice = (form.get("prompt_name") or "prior").strip()

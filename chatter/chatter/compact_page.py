@@ -14,7 +14,7 @@ from box import Box
 
 from chatter import APP
 from chatter.conversation import Conversation, _l2_plan
-from chatter.pages import _cfg, _model, _page, _render
+from chatter.pages import find_model, page_data, render_template
 
 
 def _clump_run(eligible, opening_assistants, clump_assistants):
@@ -284,22 +284,22 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
 CHARS_PER_TOKEN = 4
 
 
-def _n(number):
+def commas(number):
     return f"{number:,}"
 
 
-def _tokens(chars):
+def tokens(chars):
     return round(chars / CHARS_PER_TOKEN)
 
 
-def _saved_phrase(delta):
+def saved_phrase(delta):
     """Approximate token change. Negative means the stored object is larger."""
     if delta < 0:
-        return f"About {_n(-delta)} more tokens"
-    return f"About {_n(delta)} fewer tokens"
+        return f"About {commas(-delta)} more tokens"
+    return f"About {commas(delta)} fewer tokens"
 
 
-def _compact_status(report, limit):
+def status_line(report, limit):
     """One sentence for the top of the dashboard."""
     measured = report.measured
     if limit is None:
@@ -307,16 +307,16 @@ def _compact_status(report, limit):
     elif measured is None:
         window = "The last reply has no stored prompt count."
     elif int(measured) > int(limit):
-        window = f"The last reply is {_n(int(measured) - int(limit))} tokens over the working window."
+        window = f"The last reply is {commas(int(measured) - int(limit))} tokens over the working window."
     elif int(measured) == int(limit):
         window = "The last reply is at the working window."
     else:
-        window = f"The last reply is {_n(int(limit) - int(measured))} tokens under the working window."
+        window = f"The last reply is {commas(int(limit) - int(measured))} tokens under the working window."
     if report.state == "ready":
         noun = "clump" if report.clumps_remaining == 1 else "clumps"
-        rest = f"{_n(report.clumps_remaining)} full {noun} can run."
+        rest = f"{commas(report.clumps_remaining)} full {noun} can run."
     elif report.state == "short":
-        rest = f"The next clump is short by {_n(report.short_by)} assistant replies."
+        rest = f"The next clump is short by {commas(report.short_by)} assistant replies."
     elif report.state == "blocked":
         rest = "Folded replies have no record, so a pass would stop."
     elif report.state == "hole":
@@ -325,26 +325,26 @@ def _compact_status(report, limit):
         rest = "Nothing outside the raw tail is waiting."
     if report.l2_groups_remaining:
         noun = "span" if report.l2_groups_remaining == 1 else "spans"
-        rest += f" {_n(report.l2_groups_remaining)} full L2 {noun} can run."
+        rest += f" {commas(report.l2_groups_remaining)} full L2 {noun} can run."
     elif report.l2_state == "hole":
         rest += " An L2 span is blocked by a raw reply."
     return f"{window} {rest}"
 
 
-def _compact_projection(report):
+def projection_line(report):
     """What a measured ratio would do to the replies that can still be compacted."""
     if report.records == 0:
         return (
             "No stored record yet, so there is no measured ratio. "
-            f"The unfinished assistant replies outside the tail are {_n(report.unfinished_chars)} characters, "
-            f"about {_n(_tokens(report.unfinished_chars))} tokens."
+            f"The unfinished assistant replies outside the tail are {commas(report.unfinished_chars)} characters, "
+            f"about {commas(tokens(report.unfinished_chars))} tokens."
         )
     if report.replaced_chars == 0:
         return "Stored records replaced assistant replies that had no text."
     percent = 100 * report.record_chars / report.replaced_chars
     sentence = (
         f"Stored records are {percent:.1f}% of the assistant text they replaced "
-        f"({_n(report.record_chars)} of {_n(report.replaced_chars)} characters)."
+        f"({commas(report.record_chars)} of {commas(report.replaced_chars)} characters)."
     )
     if report.full_chars == 0:
         return sentence + " No full clump of raw replies is left to estimate."
@@ -353,40 +353,40 @@ def _compact_projection(report):
     verb = "fall" if after < report.gathered_chars else "rise"
     return (
         sentence
-        + f" At that ratio, the {_n(report.full_chars)} characters in the remaining full clumps"
-        + f" would become about {_n(projected)} characters."
-        + f" What we will send would {verb} from about {_n(_tokens(report.gathered_chars))} tokens"
-        + f" to about {_n(_tokens(after))}."
+        + f" At that ratio, the {commas(report.full_chars)} characters in the remaining full clumps"
+        + f" would become about {commas(projected)} characters."
+        + f" What we will send would {verb} from about {commas(tokens(report.gathered_chars))} tokens"
+        + f" to about {commas(tokens(after))}."
     )
 
 
-def _compact_observed(report):
+def observed_line(report):
     """Characters of the raw log before the last measured reply, per reported token."""
     if not report.measured:
         return "No reply has a stored prompt count, so there is no measured characters-per-token."
     rate = report.raw_before_measured / int(report.measured)
     return (
-        f"The prompt and the messages before the last measured reply are {_n(report.raw_before_measured)} characters. "
-        f"That reply measured {_n(int(report.measured))} prompt tokens, {rate:.1f} characters per token. "
+        f"The prompt and the messages before the last measured reply are {commas(report.raw_before_measured)} characters. "
+        f"That reply measured {commas(int(report.measured))} prompt tokens, {rate:.1f} characters per token. "
         f"Estimates on this page use {CHARS_PER_TOKEN}."
     )
 
 
-def _compact_next(report):
+def next_line(report):
     if report.state == "ready" and report.next_kind == "opening":
         sentence = (
-            f"The next clump is the opening of {_n(report.next_need)} assistant replies. "
+            f"The next clump is the opening of {commas(report.next_need)} assistant replies. "
             f"The record would be stored on message {report.next_record_id}."
         )
     elif report.state == "ready":
         sentence = (
-            f"The next clump is {_n(report.next_need)} assistant replies. "
+            f"The next clump is {commas(report.next_need)} assistant replies. "
             f"The record would be stored on message {report.next_record_id}."
         )
     elif report.state == "short":
         sentence = (
-            f"The next clump needs {_n(report.next_need)} assistant replies. "
-            f"{_n(report.unfinished)} are outside the tail."
+            f"The next clump needs {commas(report.next_need)} assistant replies. "
+            f"{commas(report.unfinished)} are outside the tail."
         )
     elif report.state == "blocked":
         sentence = "Nulls are stored without a record. A pass will not skip ahead."
@@ -395,26 +395,26 @@ def _compact_next(report):
     else:
         sentence = "Every assistant reply outside the raw tail already has a compact."
     if report.stored_after and report.state == "ready":
-        sentence += f" {_n(report.stored_after)} stored replies sit further down and are not in the remaining count."
+        sentence += f" {commas(report.stored_after)} stored replies sit further down and are not in the remaining count."
     if report.leftover_replies and report.state == "ready":
         sentence += (
-            f" {_n(report.leftover_replies)} assistant replies remain outside the tail"
-            f" after the full clumps, {_n(report.leftover_chars)} characters, and wait."
+            f" {commas(report.leftover_replies)} assistant replies remain outside the tail"
+            f" after the full clumps, {commas(report.leftover_chars)} characters, and wait."
         )
     return sentence
 
 
-def _compact_floor(report):
+def floor_line(report):
     if report.full_chars == 0:
         return None
     floor = report.gathered_chars - report.full_chars
     return (
         f"If those remaining full-clump replies contributed nothing, what we will send would be "
-        f"about {_n(_tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored records would remain."
+        f"about {commas(tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored records would remain."
     )
 
 
-def _l2_note(report):
+def l2_note(report):
     """A ratio sentence once an L2 exists. Until then the gross size is not guessed."""
     if report.l2_anchors == 0 and report.l2_available_chars:
         return (
@@ -426,20 +426,20 @@ def _l2_note(report):
     percent = 100 * report.l2_chars / report.l2_omitted_chars
     sentence = (
         f"Stored L2 objects are {percent:.1f}% of the user lines and records they replaced "
-        f"({_n(report.l2_chars)} of {_n(report.l2_omitted_chars)} characters)."
+        f"({commas(report.l2_chars)} of {commas(report.l2_omitted_chars)} characters)."
     )
     if report.l2_available_chars == 0:
         return sentence + " No full L2 group is left to estimate."
     projected = round(report.l2_available_chars * report.l2_chars / report.l2_omitted_chars)
     return (
         sentence
-        + f" At that ratio, the {_n(report.l2_available_chars)} characters still available"
-        + f" would become about {_n(projected)} characters."
+        + f" At that ratio, the {commas(report.l2_available_chars)} characters still available"
+        + f" would become about {commas(projected)} characters."
     )
 
 
-def _render_compact(conv):
-    cfg = _cfg()
+def render_page(conv):
+    cfg = APP.cfg
     compactor = APP.compactor
     report = compaction_report(
         conv,
@@ -449,7 +449,7 @@ def _render_compact(conv):
         compactor.l2_records,
     )
     model_id = report.model_id or str(cfg.models[0].id).strip()
-    model = _model(cfg, model_id)
+    model = find_model(cfg, model_id)
     label = model.label if model is not None else model_id
     limit = model.get("working_tokens") if model is not None else None
     clumps = []
@@ -461,28 +461,28 @@ def _render_compact(conv):
         clumps.append(Box(
             record_id=clump.record_id,
             folded=clump.folded,
-            original=_n(clump.original_chars),
-            record=_n(clump.record_chars),
+            original=commas(clump.original_chars),
+            record=commas(clump.record_chars),
             percent=percent,
         ))
     spans = []
     for span in report.l2_spans:
         spans.append(Box(
             anchor_id=span.anchor_id,
-            records=_n(span.records),
-            users=_n(span.users),
-            omitted=_n(span.omitted_chars),
-            l2=_n(span.l2_chars),
+            records=commas(span.records),
+            users=commas(span.users),
+            omitted=commas(span.omitted_chars),
+            l2=commas(span.l2_chars),
             sent="no" if span.in_tail else "yes",
         ))
-    measured = _n(int(report.measured)) if report.measured else "none"
-    window = _n(int(limit)) if limit else "not set"
+    measured = commas(int(report.measured)) if report.measured else "none"
+    window = commas(int(limit)) if limit else "not set"
     if limit and report.measured:
         gap = int(report.measured) - int(limit)
         if gap > 0:
-            headroom = f"{_n(gap)} over"
+            headroom = f"{commas(gap)} over"
         elif gap < 0:
-            headroom = f"{_n(-gap)} under"
+            headroom = f"{commas(-gap)} under"
         else:
             headroom = "at the window"
     elif not limit:
@@ -492,77 +492,77 @@ def _render_compact(conv):
     user_avg = report.user_chars // report.users if report.users else 0
     assistant_avg = report.assistant_chars // report.assistants if report.assistants else 0
     stats = Box(
-        status=_compact_status(report, limit),
+        status=status_line(report, limit),
         model_label=label,
         model_id=model_id,
         compressor=compactor.model,
-        raw_messages=_n(compactor.raw_tail),
-        opening=_n(compactor.opening_assistants),
-        clump=_n(compactor.clump_assistants),
-        l2_records=_n(compactor.l2_records),
+        raw_messages=commas(compactor.raw_tail),
+        opening=commas(compactor.opening_assistants),
+        clump=commas(compactor.clump_assistants),
+        l2_records=commas(compactor.l2_records),
         measured=measured,
         window=window,
         headroom=headroom,
-        gathered_messages=_n(report.gathered_messages),
-        gathered_tokens=_n(_tokens(report.gathered_chars)),
-        gathered_chars=_n(report.gathered_chars),
-        messages=_n(report.messages),
-        users=_n(report.users),
-        assistants=_n(report.assistants),
-        own_messages=_n(report.own_messages),
-        inherited_messages=_n(report.inherited_messages),
-        prompt_chars=_n(report.prompt_chars),
-        user_chars=_n(report.user_chars),
-        assistant_chars=_n(report.assistant_chars),
-        user_avg=_n(user_avg),
-        assistant_avg=_n(assistant_avg),
-        before_user_messages=_n(report.before_user_messages),
-        before_user_chars=_n(report.before_user_chars),
-        before_user_tokens=_n(_tokens(report.before_user_chars)),
-        before_raw_messages=_n(report.before_raw_messages),
-        before_raw_chars=_n(report.before_raw_chars),
-        before_raw_tokens=_n(_tokens(report.before_raw_chars)),
-        record_messages=_n(report.record_messages),
-        sent_record_chars=_n(report.sent_record_chars),
-        sent_record_tokens=_n(_tokens(report.sent_record_chars)),
-        l2_anchors=_n(report.l2_anchors),
-        l2_chars=_n(report.l2_chars),
-        l2_tokens=_n(_tokens(report.l2_chars)),
-        covered_messages=_n(report.covered_messages),
-        covered_chars=_n(report.covered_chars),
-        l1_saved=_saved_phrase(_tokens(report.replaced_chars - report.record_chars)),
-        l1_available=f"{_n(_tokens(report.full_chars))} tokens",
-        l2_saved=_saved_phrase(_tokens(report.l2_saved_chars)),
-        l2_available=f"{_n(_tokens(report.l2_available_chars))} tokens",
-        prompt_tokens_est=_n(_tokens(report.prompt_chars)),
-        skipped_nulls=_n(report.skipped_nulls),
-        skipped_chars=_n(report.skipped_chars),
-        tail_messages=_n(report.tail_messages),
-        tail_chars=_n(report.tail_chars),
-        tail_tokens=_n(_tokens(report.tail_chars)),
-        tail_assistants=_n(report.tail_assistants),
-        tail_users=_n(report.tail_messages - report.tail_assistants),
-        eligible=_n(report.eligible),
-        folded=_n(report.folded),
-        records=_n(report.records),
-        unfinished=_n(report.unfinished),
-        unfinished_chars=_n(report.unfinished_chars),
-        clumps_remaining=_n(report.clumps_remaining),
-        next_line=_compact_next(report),
-        projection=_compact_projection(report),
-        observed=_compact_observed(report),
-        floor=_compact_floor(report),
+        gathered_messages=commas(report.gathered_messages),
+        gathered_tokens=commas(tokens(report.gathered_chars)),
+        gathered_chars=commas(report.gathered_chars),
+        messages=commas(report.messages),
+        users=commas(report.users),
+        assistants=commas(report.assistants),
+        own_messages=commas(report.own_messages),
+        inherited_messages=commas(report.inherited_messages),
+        prompt_chars=commas(report.prompt_chars),
+        user_chars=commas(report.user_chars),
+        assistant_chars=commas(report.assistant_chars),
+        user_avg=commas(user_avg),
+        assistant_avg=commas(assistant_avg),
+        before_user_messages=commas(report.before_user_messages),
+        before_user_chars=commas(report.before_user_chars),
+        before_user_tokens=commas(tokens(report.before_user_chars)),
+        before_raw_messages=commas(report.before_raw_messages),
+        before_raw_chars=commas(report.before_raw_chars),
+        before_raw_tokens=commas(tokens(report.before_raw_chars)),
+        record_messages=commas(report.record_messages),
+        sent_record_chars=commas(report.sent_record_chars),
+        sent_record_tokens=commas(tokens(report.sent_record_chars)),
+        l2_anchors=commas(report.l2_anchors),
+        l2_chars=commas(report.l2_chars),
+        l2_tokens=commas(tokens(report.l2_chars)),
+        covered_messages=commas(report.covered_messages),
+        covered_chars=commas(report.covered_chars),
+        l1_saved=saved_phrase(tokens(report.replaced_chars - report.record_chars)),
+        l1_available=f"{commas(tokens(report.full_chars))} tokens",
+        l2_saved=saved_phrase(tokens(report.l2_saved_chars)),
+        l2_available=f"{commas(tokens(report.l2_available_chars))} tokens",
+        prompt_tokens_est=commas(tokens(report.prompt_chars)),
+        skipped_nulls=commas(report.skipped_nulls),
+        skipped_chars=commas(report.skipped_chars),
+        tail_messages=commas(report.tail_messages),
+        tail_chars=commas(report.tail_chars),
+        tail_tokens=commas(tokens(report.tail_chars)),
+        tail_assistants=commas(report.tail_assistants),
+        tail_users=commas(report.tail_messages - report.tail_assistants),
+        eligible=commas(report.eligible),
+        folded=commas(report.folded),
+        records=commas(report.records),
+        unfinished=commas(report.unfinished),
+        unfinished_chars=commas(report.unfinished_chars),
+        clumps_remaining=commas(report.clumps_remaining),
+        next_line=next_line(report),
+        projection=projection_line(report),
+        observed=observed_line(report),
+        floor=floor_line(report),
         has_records=ezt.boolean(report.clumps),
         clumps=clumps,
         has_l2=ezt.boolean(report.l2_spans),
         spans=spans,
-        l2_note=_l2_note(report),
+        l2_note=l2_note(report),
         can_run=ezt.boolean(report.state == "ready"),
         can_l2=ezt.boolean(report.l2_groups_remaining),
         idle=ezt.boolean(report.state != "ready" and not report.l2_groups_remaining),
     )
-    page = _page(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
-    return _render("compact.ezt", page)
+    page = page_data(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
+    return render_template("compact.ezt", page)
 
 
 async def _compact_one(conv):
@@ -580,7 +580,7 @@ async def _compact_one(conv):
         folded=result.folded,
         duration=result.duration,
         remaining=remaining,
-        saved=_saved_phrase(result.saved_tokens),
+        saved=saved_phrase(result.saved_tokens),
     )
 
 
@@ -599,7 +599,7 @@ async def _l2_one(conv):
         anchor_id=result.anchor_id,
         duration=result.duration,
         remaining=remaining,
-        saved=_saved_phrase(result.saved_tokens),
+        saved=saved_phrase(result.saved_tokens),
     )
 
 
@@ -608,7 +608,7 @@ async def compact_dashboard(conversation_id: int):
     conv = Conversation.load(conversation_id)
     if conv is None:
         return "No such conversation", 404
-    return _render_compact(conv)
+    return render_page(conv)
 
 
 @APP.post("/do-compact")

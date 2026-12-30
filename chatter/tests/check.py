@@ -1124,11 +1124,11 @@ async def test_do_compact():
             assert opened_body["folded"] == 2
             assert opened_body["remaining"] == 1
             assert opened_body["duration"] >= 0
-            delta = compact_page._tokens(len("a1") + len("a2") - len(first_text))
+            delta = compact_page.tokens(len("a1") + len("a2") - len(first_text))
             if delta < 0:
-                assert opened_body["saved"] == f"About {compact_page._n(-delta)} more tokens"
+                assert opened_body["saved"] == f"About {compact_page.commas(-delta)} more tokens"
             else:
-                assert opened_body["saved"] == f"About {compact_page._n(delta)} fewer tokens"
+                assert opened_body["saved"] == f"About {compact_page.commas(delta)} fewer tokens"
             request = seen[0]
             assert request["model"] == "~x-ai/grok-latest"
             assert request["response_format"] == {"type": "json_object"}
@@ -1403,8 +1403,8 @@ async def test_do_l2():
             assert opened_body["remaining"] == 1
             assert opened_body["duration"] >= 0
             gross = len("u1") + len("u2") + 2 * len(stored_record)
-            delta = compact_page._tokens(gross - len(first_text))
-            assert opened_body["saved"] == compact_page._saved_phrase(delta)
+            delta = compact_page.tokens(gross - len(first_text))
+            assert opened_body["saved"] == compact_page.saved_phrase(delta)
             request = seen[0]
             assert request["model"] == "~x-ai/grok-latest"
             assert request["response_format"] == {"type": "json_object"}
