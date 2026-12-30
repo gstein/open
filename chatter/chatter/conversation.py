@@ -10,78 +10,6 @@ from box import Box
 from chatter import db as dbmod
 
 
-def _l2_plan(rows, cut, l2_records):
-    """Full L2 groups waiting after the newest stored anchor, oldest first.
-
-    A record at or before that anchor already belongs to a span, even when
-    its own l2 is empty. The next group starts after the anchor, so it does
-    not skip one to take later records and it does not start in front of one.
-    An anchor inside the raw tail still counts: nothing outside the tail is
-    after it. A still-raw assistant inside a span stops the walk. A short
-    remainder is not a group.
-
-    Returns the groups and a state: ready, short, hole, or done. Each group
-    is Box(previous_l2, exchanges, anchor_id, gross_chars). previous_l2 is
-    the stored text on the first group only. Later groups are a size, not a
-    call, because their previous object does not exist until the first write.
-    exchanges are the user lines and the first-level records in the span.
-    gross_chars is the user text plus those records, which is what would
-    leave the chat request.
-    """
-    if l2_records < 1:
-        raise ValueError("l2 size must be at least 1")
-    boundary = -1
-    previous_l2 = None
-    for i, row in enumerate(rows):
-        if row.role == "assistant" and row.l2:
-            boundary = i
-            previous_l2 = row.l2
-    candidates = []
-    for i in range(cut):
-        row = rows[i]
-        if i <= boundary:
-            continue
-        if row.role == "assistant" and row.compact and row.compact != "null":
-            candidates.append(i)
-    groups = []
-    blocked = False
-    offset = 0
-    while offset + l2_records <= len(candidates):
-        anchor_i = candidates[offset + l2_records - 1]
-        span = rows[boundary + 1:anchor_i + 1]
-        if any(item.role == "assistant" and not item.compact for item in span):
-            blocked = True
-            break
-        exchanges = []
-        gross = 0
-        for item in span:
-            if item.role == "user":
-                exchanges.append(Box(id=item.id, role="user", content=item.content))
-                gross += len(item.content)
-            elif item.role == "assistant" and item.compact and item.compact != "null":
-                exchanges.append(Box(id=item.id, role="assistant", content=item.compact))
-                gross += len(item.compact)
-        groups.append(Box(
-            previous_l2=previous_l2,
-            exchanges=exchanges,
-            anchor_id=rows[anchor_i].id,
-            gross_chars=gross,
-        ))
-        # The next size starts after this anchor. Its text is not stored yet.
-        previous_l2 = None
-        boundary = anchor_i
-        offset += l2_records
-    if groups:
-        state = "ready"
-    elif blocked:
-        state = "hole"
-    elif candidates:
-        state = "short"
-    else:
-        state = "done"
-    return groups, state
-
-
 _RECORD_NOTE = (
     "JSON objects in earlier assistant messages are stored records of earlier turns. "
     "Your reply is prose. Never reply with a JSON object."
@@ -258,23 +186,15 @@ class Conversation:
             previous = row
         raise ValueError(f"message {message_id} is not in this conversation")
 
-    def _rows_oldest_first(self, omit_from=None):
-        """This log, oldest first.
+    def _rows_oldest_first(self):
+        """This conversation, oldest first.
 
-        omit_from drops that row and every newer row. The newest-first walk
-        has to finish before the oldest row is first, so this buffers.
-        A missing omit_from is a caller bug.
+        The newest-first walk has to finish before the oldest row is
+        first, so this buffers.
         """
         rows = deque()
-        seen = omit_from is None
         for row in self.messages():
-            if not seen:
-                if row.id == omit_from:
-                    seen = True
-                continue
             rows.appendleft(row)
-        if not seen:
-            raise ValueError(f"message {omit_from} is not in this conversation")
         return rows
 
     def display_messages(self):

@@ -13,79 +13,41 @@ import quart
 from box import Box
 
 from chatter import APP
-from chatter.conversation import Conversation, _l2_plan
+from chatter.conversation import Conversation
 from chatter.pages import find_model, page_data, render_template
 
 
-def _clump_run(eligible, opening_assistants, clump_assistants):
-    """The unfinished run outside the tail, and why a clump is or isn't ready.
-
-    Returns state, the consecutive empty replies the pass would take, how
-    many stored replies sit after that run, the size of the next clump, and
-    "opening" or "continuation".
-    """
-    start = None
-    for i, row in enumerate(eligible):
-        if not row.compact:
-            start = i
-            break
-    if start is None:
-        state = "done"
-        for row in reversed(eligible):
-            if not row.compact:
-                continue
-            if row.compact == "null":
-                state = "blocked"
-            break
-        return state, [], 0, 0, ""
-
-    previous = None
-    saw_null = False
-    for row in reversed(eligible[:start]):
-        if not row.compact:
-            continue
-        if row.compact == "null":
-            saw_null = True
-            continue
-        previous = row.compact
-        break
-    if previous is None and saw_null:
-        return "blocked", [], 0, opening_assistants, "opening"
-
-    run = []
-    stored_after = 0
-    hit_stored = False
-    for row in eligible[start:]:
-        if row.compact:
-            hit_stored = True
-        if hit_stored:
-            if row.compact:
-                stored_after += 1
-            continue
-        run.append(row)
-    kind = "opening" if previous is None else "continuation"
-    need = opening_assistants if previous is None else clump_assistants
-    if stored_after and len(run) < need:
-        return "hole", run, stored_after, need, kind
-    if len(run) < need:
-        return "short", run, stored_after, need, kind
-    return "ready", run, stored_after, need, kind
+def _range_start(rows, i, first_id):
+    """The index of the oldest row an anchor at index i covers."""
+    j = i
+    while j > 0 and rows[j - 1].id >= first_id:
+        j -= 1
+    return j
 
 
 def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_records=10):
     """Counts for the compaction dashboard. Does not call a model or write.
 
-    Token estimates are not made here. The page divides character totals
-    by four. State is ready, short, blocked, hole, or done, matching
-    next_clump: a full clump is ready, a short remainder waits, nulls
-    with no record are blocked, and a stored compact inside the next
-    clump is a hole. l2_state matches next_l2 the same way. Lines an L2
-    span covers are not part of what the next completion would send.
+    One pass over walk(), oldest first, sorts the rows into what the next
+    request would send: the tail as written; outside it, L2 bodies, L1
+    records, user lines and raw replies, with the rows each compaction
+    replaces counted as omitted. An anchor inside the tail is not applied,
+    as in completion_messages, but the rows under it are done, as in
+    next_clump. Token estimates are not made here; the page divides
+    character totals by four.
+
+    state is ready, short or done, agreeing with next_clump: a full clump
+    is ready, a short remainder waits. l2_state is the same from next_l2.
     """
     if opening_assistants < 1 or clump_assistants < 1:
         raise ValueError("clump sizes must be at least 1")
-    rows = list(conv._rows_oldest_first())
+    if l2_records < 1:
+        raise ValueError("l2 size must be at least 1")
+    steps = list(conv.walk())
+    steps.reverse()
+    rows = [step.row for step in steps]
     cut = max(0, len(rows) - raw_tail)
+
     users = assistants = 0
     user_chars = assistant_chars = 0
     own_messages = inherited_messages = 0
@@ -111,47 +73,52 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
     if measured_at is not None:
         raw_before = len(conv.prompt_text) + sum(len(row.content) for row in rows[:measured_at])
 
-    anchor_at = None
+    # Which applied compaction covers each row outside the tail. An anchor
+    # in the tail is not applied, so its rows go as written.
+    l1_of = {}
+    l2_of = {}
     for i in range(cut):
-        row = rows[i]
-        if row.role == "assistant" and row.l2:
-            anchor_at = i
+        for anchor, of in ((steps[i].l1, l1_of), (steps[i].l2, l2_of)):
+            if anchor is not None:
+                for j in range(_range_start(rows, i, anchor.first_id), i + 1):
+                    of[rows[j].id] = anchor
 
     before_users = before_user_chars = 0
     before_raw = before_raw_chars = 0
-    record_messages = sent_record = skipped_nulls = skipped_chars = 0
-    l2_anchors = l2_chars = covered_messages = covered_chars = l2_omitted = 0
-    for i, row in enumerate(rows):
-        if i >= cut:
-            break
-        covered = anchor_at is not None and i <= anchor_at
-        if row.role == "assistant" and row.compact == "null":
-            skipped_nulls += 1
-            skipped_chars += len(row.content)
-        elif covered and row.role == "assistant" and row.l2:
+    record_messages = sent_record = 0
+    l2_anchors = l2_chars = covered_messages = covered_chars = 0
+    eligible = folded = 0
+    for i in range(cut):
+        row = rows[i]
+        step = steps[i]
+        l1 = l1_of.get(row.id)
+        l2 = l2_of.get(row.id)
+        if row.role == "assistant":
+            eligible += 1
+            if l1 is not None:
+                folded += 1
+        if step.l2 is not None:
             l2_anchors += 1
-            l2_chars += len(row.l2)
-            if row.compact and row.compact != "null":
-                l2_omitted += len(row.compact)
-        elif covered and row.role == "user":
-            covered_messages += 1
-            covered_chars += len(row.content)
-            l2_omitted += len(row.content)
-        elif covered and row.role == "assistant" and row.compact:
-            covered_messages += 1
-            covered_chars += len(row.compact)
-            l2_omitted += len(row.compact)
-        elif covered and row.role == "assistant":
-            covered_messages += 1
-            covered_chars += len(row.content)
-            l2_omitted += len(row.content)
-        elif row.role == "assistant" and row.compact:
-            record_messages += 1
-            sent_record += len(row.compact)
+            l2_chars += len(step.l2.body)
+        if l2 is not None:
+            # Under an L2: what it replaced is the user lines and the
+            # L1 records, or a reply as written where no record exists.
+            if row.role == "user":
+                covered_messages += 1
+                covered_chars += len(row.content)
+            elif step.l1 is not None:
+                covered_messages += 1
+                covered_chars += len(step.l1.body)
+            elif l1 is None:
+                covered_messages += 1
+                covered_chars += len(row.content)
         elif row.role == "user":
             before_users += 1
             before_user_chars += len(row.content)
-        elif row.role == "assistant":
+        elif step.l1 is not None:
+            record_messages += 1
+            sent_record += len(step.l1.body)
+        elif l1 is None:
             before_raw += 1
             before_raw_chars += len(row.content)
     tail = rows[cut:]
@@ -164,65 +131,120 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         + sent_record + l2_chars + tail_chars
     )
 
-    eligible = [row for row in rows[:cut] if row.role == "assistant"]
-    folded = sum(1 for row in eligible if row.compact == "null")
     clumps = []
-    pending = []
-    for row in eligible:
-        if not row.compact:
-            break
-        if row.compact == "null":
-            pending.append(row)
+    for i in range(cut):
+        anchor = steps[i].l1
+        if anchor is None:
             continue
-        original = sum(len(item.content) for item in pending) + len(row.content)
+        replaced = [
+            row for row in rows[_range_start(rows, i, anchor.first_id):i + 1]
+            if row.role == "assistant"
+        ]
         clumps.append(Box(
-            record_id=row.id,
-            folded=len(pending) + 1,
-            original_chars=original,
-            record_chars=len(row.compact),
+            record_id=anchor.last_id,
+            folded=len(replaced),
+            original_chars=sum(len(row.content) for row in replaced),
+            record_chars=len(anchor.body),
         ))
-        pending = []
 
-    state, run, stored_after, next_need, next_kind = _clump_run(
-        eligible, opening_assistants, clump_assistants,
-    )
-    l2_groups, l2_state = _l2_plan(rows, cut, l2_records)
     spans = []
-    previous = -1
-    for i, row in enumerate(rows):
-        if row.role != "assistant" or not row.l2:
+    for i, step in enumerate(steps):
+        if step.l2 is None:
             continue
+        first = _range_start(rows, i, step.l2.first_id)
         users_n = records_n = omitted = 0
-        for item in rows[previous + 1:i + 1]:
-            if item.role == "user":
+        for j in range(first, i + 1):
+            if rows[j].role == "user":
                 users_n += 1
-                omitted += len(item.content)
-            elif item.role == "assistant" and item.compact and item.compact != "null":
+                omitted += len(rows[j].content)
+            elif steps[j].l1 is not None:
                 records_n += 1
-                omitted += len(item.compact)
+                omitted += len(steps[j].l1.body)
         spans.append(Box(
-            anchor_id=row.id,
+            anchor_id=step.l2.last_id,
             users=users_n,
             records=records_n,
             omitted_chars=omitted,
-            l2_chars=len(row.l2),
+            l2_chars=len(step.l2.body),
             in_tail=i >= cut,
         ))
-        previous = i
-    if len(run) >= next_need and next_need:
-        full = run[:next_need]
-        rest = run[next_need:]
-        take = (len(rest) // clump_assistants) * clump_assistants
-        full.extend(rest[:take])
-        leftover = rest[take:]
+
+    # The replies next_clump would collect: outside the tail, newer than
+    # the newest applied anchor, and not under an anchor in the tail.
+    newest_done = -1
+    for i in range(cut):
+        if steps[i].l1 is not None or steps[i].l2 is not None:
+            newest_done = i
+    cover_to = None
+    for i in range(cut, len(steps)):
+        for anchor in (steps[i].l1, steps[i].l2):
+            if anchor is not None and (cover_to is None or anchor.first_id < cover_to):
+                cover_to = anchor.first_id
+    unfinished = []
+    for i in range(newest_done + 1, cut):
+        if cover_to is not None and rows[i].id >= cover_to:
+            unfinished = []
+            break
+        if rows[i].role == "assistant":
+            unfinished.append(rows[i])
+    continuation = newest_done >= 0 and steps[newest_done].l1 is not None
+    next_need = clump_assistants if continuation else opening_assistants
+    clump = conv.next_clump(raw_tail, opening_assistants, clump_assistants)
+    if clump is not None:
+        state = "ready"
+        clumps_remaining = clump.remaining
         short_by = 0
-        clumps_remaining = 1 + len(rest) // clump_assistants
-    else:
-        full = []
-        leftover = run
-        short_by = next_need - len(run) if state == "short" else 0
+        take = next_need + (clump.remaining - 1) * clump_assistants
+        full = unfinished[:take]
+        leftover = unfinished[take:]
+    elif unfinished:
+        state = "short"
         clumps_remaining = 0
-    next_record_id = run[next_need - 1].id if state == "ready" else None
+        short_by = next_need - len(unfinished)
+        full = []
+        leftover = unfinished
+    else:
+        state = "done"
+        clumps_remaining = 0
+        short_by = 0
+        full = []
+        leftover = []
+
+    # The user lines and records next_l2 would collect, oldest first.
+    newest_l2 = -1
+    for i in range(cut):
+        if steps[i].l2 is not None:
+            newest_l2 = i
+    l2_cover = None
+    for i in range(cut, len(steps)):
+        if steps[i].l2 is not None and (l2_cover is None or steps[i].l2.first_id < l2_cover):
+            l2_cover = steps[i].l2.first_id
+    candidates = []
+    for i in range(newest_l2 + 1, cut):
+        if l2_cover is not None and rows[i].id >= l2_cover:
+            candidates = []
+            break
+        if steps[i].l1 is not None:
+            candidates.append(Box(record=True, chars=len(steps[i].l1.body)))
+        elif rows[i].role == "user":
+            candidates.append(Box(record=False, chars=len(rows[i].content)))
+    group = conv.next_l2(raw_tail, l2_records)
+    l2_groups_remaining = group.remaining if group else 0
+    if group is not None:
+        l2_state = "ready"
+    elif any(item.record for item in candidates):
+        l2_state = "short"
+    else:
+        l2_state = "done"
+    l2_available = 0
+    wanted = l2_groups_remaining * l2_records
+    for item in candidates:
+        if not wanted:
+            break
+        l2_available += item.chars
+        if item.record:
+            wanted -= 1
+
     return Box(
         messages=len(rows),
         users=users,
@@ -243,38 +265,34 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         before_raw_chars=before_raw_chars,
         record_messages=record_messages,
         sent_record_chars=sent_record,
-        skipped_nulls=skipped_nulls,
-        skipped_chars=skipped_chars,
         tail_messages=len(tail),
         tail_chars=tail_chars,
         tail_assistants=sum(1 for row in tail if row.role == "assistant"),
-        eligible=len(eligible),
+        eligible=eligible,
         folded=folded,
         records=len(clumps),
         replaced_chars=sum(clump.original_chars for clump in clumps),
         record_chars=sum(clump.record_chars for clump in clumps),
         clumps=clumps,
         state=state,
-        unfinished=len(run),
-        unfinished_chars=sum(len(row.content) for row in run),
+        unfinished=len(unfinished),
+        unfinished_chars=sum(len(row.content) for row in unfinished),
         full_chars=sum(len(row.content) for row in full),
         leftover_replies=len(leftover),
         leftover_chars=sum(len(row.content) for row in leftover),
         clumps_remaining=clumps_remaining,
         short_by=short_by,
         next_need=next_need,
-        next_kind=next_kind,
-        next_record_id=next_record_id,
-        stored_after=stored_after,
+        next_kind="continuation" if continuation else "opening",
+        next_record_id=clump and clump.record_id,
         l2_anchors=l2_anchors,
         l2_chars=l2_chars,
-        l2_saved_chars=l2_omitted - l2_chars,
-        l2_omitted_chars=l2_omitted,
+        l2_saved_chars=covered_chars - l2_chars,
         covered_messages=covered_messages,
         covered_chars=covered_chars,
         l2_state=l2_state,
-        l2_groups_remaining=len(l2_groups),
-        l2_available_chars=sum(group.gross_chars for group in l2_groups),
+        l2_groups_remaining=l2_groups_remaining,
+        l2_available_chars=l2_available,
         l2_spans=spans,
     )
 
@@ -317,17 +335,11 @@ def status_line(report, limit):
         rest = f"{commas(report.clumps_remaining)} full {noun} can run."
     elif report.state == "short":
         rest = f"The next clump is short by {commas(report.short_by)} assistant replies."
-    elif report.state == "blocked":
-        rest = "Folded replies have no record, so a pass would stop."
-    elif report.state == "hole":
-        rest = "An earlier reply is still empty while a later one is already stored."
     else:
         rest = "Nothing outside the raw tail is waiting."
     if report.l2_groups_remaining:
         noun = "span" if report.l2_groups_remaining == 1 else "spans"
         rest += f" {commas(report.l2_groups_remaining)} full L2 {noun} can run."
-    elif report.l2_state == "hole":
-        rest += " An L2 span is blocked by a raw reply."
     return f"{window} {rest}"
 
 
@@ -388,14 +400,8 @@ def next_line(report):
             f"The next clump needs {commas(report.next_need)} assistant replies. "
             f"{commas(report.unfinished)} are outside the tail."
         )
-    elif report.state == "blocked":
-        sentence = "Nulls are stored without a record. A pass will not skip ahead."
-    elif report.state == "hole":
-        sentence = "A stored compact sits inside the next clump. A pass will not skip ahead."
     else:
-        sentence = "Every assistant reply outside the raw tail already has a compact."
-    if report.stored_after and report.state == "ready":
-        sentence += f" {commas(report.stored_after)} stored replies sit further down and are not in the remaining count."
+        sentence = "Every assistant reply outside the raw tail is in a record."
     if report.leftover_replies and report.state == "ready":
         sentence += (
             f" {commas(report.leftover_replies)} assistant replies remain outside the tail"
@@ -421,12 +427,12 @@ def l2_note(report):
             "No stored L2 yet, so the available figure is the size of that prefix. "
             "The object that would replace it is not guessed."
         )
-    if report.l2_anchors == 0 or report.l2_omitted_chars == 0:
+    if report.l2_anchors == 0 or report.covered_chars == 0:
         return None
-    percent = 100 * report.l2_chars / report.l2_omitted_chars
+    percent = 100 * report.l2_chars / report.covered_chars
     sentence = (
         f"Stored L2 objects are {percent:.1f}% of the user lines and records they replaced "
-        f"({commas(report.l2_chars)} of {commas(report.l2_omitted_chars)} characters)."
+        f"({commas(report.l2_chars)} of {commas(report.covered_chars)} characters)."
     )
     if report.l2_available_chars == 0:
         return sentence + " No full L2 group is left to estimate."
@@ -535,8 +541,8 @@ def render_page(conv):
         l2_saved=saved_phrase(tokens(report.l2_saved_chars)),
         l2_available=f"{commas(tokens(report.l2_available_chars))} tokens",
         prompt_tokens_est=commas(tokens(report.prompt_chars)),
-        skipped_nulls=commas(report.skipped_nulls),
-        skipped_chars=commas(report.skipped_chars),
+        skipped_nulls=commas(report.folded),
+        skipped_chars=commas(report.replaced_chars),
         tail_messages=commas(report.tail_messages),
         tail_chars=commas(report.tail_chars),
         tail_tokens=commas(tokens(report.tail_chars)),

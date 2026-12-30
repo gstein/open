@@ -925,8 +925,6 @@ def test_compaction_report():
         assert report.next_record_id == first
         assert conv.next_clump(2, 1, 1).record_id == first
 
-        # The columns still drive the report. The table drives next_clump.
-        dbmod.db().c_set_compact.perform("RR", first)
         _compaction(1, uu, first, "RR")
         done = compact_page.compaction_report(conv, 2, 1, 1)
         assert done.state == "done"
@@ -951,23 +949,21 @@ def test_compaction_report():
         assert compact_page.compaction_report(short, 0, 2, 2).state == "short"
         assert compact_page.compaction_report(short, 0, 2, 2).short_by == 1
 
-        blocked = Conversation.create("Blocked", "Helpful", "P")
-        _insert(blocked.id, "user", "U")
-        folded = _insert(blocked.id, "assistant", "AA", "m")
-        _insert(blocked.id, "user", "U")
-        _insert(blocked.id, "assistant", "BB", "m")
-        dbmod.db().c_set_compact.perform("null", folded)
-        assert compact_page.compaction_report(blocked, 0, 2, 2).state == "blocked"
-
-        hole = Conversation.create("Hole", "Helpful", "P")
-        _insert(hole.id, "user", "U")
-        _insert(hole.id, "assistant", "AA", "m")
-        hole_user = _insert(hole.id, "user", "U")
-        later = _insert(hole.id, "assistant", "BB", "m")
-        dbmod.db().c_set_compact.perform("RR", later)
-        _compaction(1, hole_user, later, "RR")
-        assert compact_page.compaction_report(hole, 0, 2, 2).state == "hole"
-        assert hole.next_clump(0, 2, 2) is None
+        # A raw reply older than the newest record is sent as written and
+        # is not offered again. The table cannot produce this; a report must
+        # still add up.
+        older = Conversation.create("Older", "Helpful", "P")
+        _insert(older.id, "user", "U")
+        _insert(older.id, "assistant", "AA", "m")
+        older_user = _insert(older.id, "user", "U")
+        later = _insert(older.id, "assistant", "BB", "m")
+        _compaction(1, older_user, later, "RR")
+        older_report = compact_page.compaction_report(older, 0, 2, 2)
+        assert older_report.state == "done"
+        assert older_report.before_raw_messages == 1
+        assert older_report.record_messages == 1
+        assert older_report.gathered_messages == 1 + 2 + 1 + 1
+        assert older.next_clump(0, 2, 2) is None
 
         wide = Conversation.create("Wide", "Helpful", "P")
         ids = []
@@ -981,17 +977,18 @@ def test_compaction_report():
         assert wide_report.full_chars == 2 + 3 + 2 + 4
         assert wide_report.leftover_replies == 0
         assert wide_report.next_record_id == ids[1]
-        dbmod.db().c_set_compact.perform("null", ids[0])
-        dbmod.db().c_set_compact.perform("OBJ", ids[1])
+        _compaction(1, ids[0] - 1, ids[1], "OBJ")
         later_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert later_report.state == "ready"
         assert later_report.next_kind == "continuation"
         assert later_report.records == 1
-        assert later_report.folded == 1
+        assert later_report.folded == 2
+        assert later_report.eligible == 4
         assert later_report.replaced_chars == 2 + 3
         assert later_report.clumps[0].folded == 2
-        assert later_report.skipped_nulls == 1
-        assert later_report.skipped_chars == 2
+        assert later_report.clumps[0].record_id == ids[1]
+        assert later_report.clumps_remaining == 1
+        assert later_report.next_record_id == ids[3]
         assert later_report.before_user_messages == 4
         assert later_report.before_user_chars == 4
         assert later_report.before_raw_messages == 2
@@ -1243,9 +1240,7 @@ def test_l2_gather():
             ids.append(_insert(conv.id, "user", f"u{n}"))
             ids.append(_insert(conv.id, "assistant", f"a{n}", "m"))
         reply = ids[1::2]
-        # The columns still drive the report. The table drives the request and next_l2.
         for n, reply_id in enumerate(reply, start=1):
-            dbmod.db().c_set_compact.perform(f"R{n}", reply_id)
             _compaction(1, ids[2 * (n - 1)], reply_id, f"R{n}")
 
         waiting = conv.next_l2(0, 2)
@@ -1266,7 +1261,6 @@ def test_l2_gather():
         assert both.l2_available_chars == 8 + 8
         assert both.l2_state == "ready"
 
-        dbmod.db().c_set_l2.perform("SPAN", reply[1])
         span_id = _compaction(2, ids[0], reply[1], "SPAN")
         sent = conv.completion_messages("next", raw_tail=0)
         assert sent == [
@@ -1298,10 +1292,9 @@ def test_l2_gather():
         folded = compact_page.compaction_report(conv, 0, 1, 1, 2)
         assert folded.l2_anchors == 1
         assert folded.l2_chars == 4
-        assert folded.l2_omitted_chars == 8
         assert folded.l2_saved_chars == 4
-        assert folded.covered_messages == 3
-        assert folded.covered_chars == 6
+        assert folded.covered_messages == 4
+        assert folded.covered_chars == 8
         assert folded.before_user_messages == 2
         assert folded.record_messages == 2
         assert folded.gathered_messages == 6
@@ -1309,7 +1302,6 @@ def test_l2_gather():
         assert folded.l2_spans[0].anchor_id == reply[1]
         assert folded.l2_spans[0].in_tail is False
 
-        dbmod.db().c_set_l2.perform("SPAN2", reply[3])
         _compaction(2, ids[4], reply[3], "SPAN2", prior_id=span_id)
         assert conv.completion_messages("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
@@ -1319,7 +1311,7 @@ def test_l2_gather():
         ]
         assert conv.next_l2(0, 2) is None
 
-        # A raw reply inside the span is a hole. Later records are not a group.
+        # A raw reply inside the span: nothing is offered.
         hole = Conversation.create("Hole", "Helpful", "P")
         _insert(hole.id, "user", "u1")
         first = _insert(hole.id, "assistant", "a1", "m")
@@ -1329,15 +1321,11 @@ def test_l2_gather():
         third = _insert(hole.id, "assistant", "a3", "m")
         _insert(hole.id, "user", "u4")
         fourth = _insert(hole.id, "assistant", "a4", "m")
-        dbmod.db().c_set_compact.perform("R1", first)
-        dbmod.db().c_set_compact.perform("R3", third)
-        dbmod.db().c_set_compact.perform("R4", fourth)
         _compaction(1, first - 1, first, "R1")
         _compaction(1, third - 1, third, "R3")
         _compaction(1, fourth - 1, fourth, "R4")
         assert hole.next_l2(0, 2) is None
-        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_state == "hole"
-        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_available_chars == 0
+        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_groups_remaining == 0
 
         # An anchor in the raw tail does not cover the prefix and does not start a group.
         tailed = Conversation.create("Tail", "Helpful", "P")
@@ -1420,9 +1408,7 @@ async def test_do_l2():
                 ))
             reply_ids = ids[1::2]
             stored_record = _record()
-            # The columns still drive the dashboard. The table drives the request and next_l2.
             for n, reply_id in enumerate(reply_ids):
-                dbmod.db().c_set_compact.perform(stored_record, reply_id)
                 _compaction(1, ids[2 * n], reply_id, stored_record)
             page = await client.get(f"/c/{conv.id}")
             html = await page.get_data(as_text=True)
@@ -1499,6 +1485,11 @@ async def test_do_l2():
             assert second_span.prompt_id == first_span.prompt_id
             assert stored[2, reply_ids[1]].body == first_text
             assert stored[1, reply_ids[3]].body == stored_record
+
+            shown = await (await client.get(f"/c/{conv.id}/compact")).get_data(as_text=True)
+            assert "L2 spans" in shown
+            assert f">{reply_ids[3]}<" in shown
+            assert ">yes<" in shown
 
             bad = Conversation.create("Bad", "Helpful", "Be helpful.")
             _insert(bad.id, "user", "u1")
