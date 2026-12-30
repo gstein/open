@@ -348,19 +348,19 @@ def saved_phrase(delta):
     return f"About {commas(delta)} fewer tokens"
 
 
-def status_line(report, limit):
+def status_line(report, threshold):
     """One sentence for the top of the dashboard."""
     measured = report.measured
-    if limit is None:
-        window = "This model has no working window."
+    if threshold is None:
+        first = "This model has no threshold."
     elif measured is None:
-        window = "The last reply has no stored prompt count."
-    elif int(measured) > int(limit):
-        window = f"The last reply is {commas(int(measured) - int(limit))} tokens over the working window."
-    elif int(measured) == int(limit):
-        window = "The last reply is at the working window."
+        first = "The last reply has no stored prompt count."
+    elif int(measured) > int(threshold):
+        first = f"The last reply is {commas(int(measured) - int(threshold))} tokens over the threshold."
+    elif int(measured) == int(threshold):
+        first = "The last reply is at the threshold."
     else:
-        window = f"The last reply is {commas(int(limit) - int(measured))} tokens under the working window."
+        first = f"The last reply is {commas(int(threshold) - int(measured))} tokens under the threshold."
     if report.state == "ready":
         phrase = "L1 range is" if report.l1_remaining == 1 else "L1 ranges are"
         rest = f"{commas(report.l1_remaining)} {phrase} ready."
@@ -371,7 +371,7 @@ def status_line(report, limit):
     if report.l2_remaining:
         phrase = "L2 range is" if report.l2_remaining == 1 else "L2 ranges are"
         rest += f" {commas(report.l2_remaining)} {phrase} ready."
-    return f"{window} {rest}"
+    return f"{first} {rest}"
 
 
 def projection_line(report):
@@ -494,7 +494,7 @@ def render_page(conv):
     model_id = report.model_id or str(cfg.models[0].id).strip()
     model = find_model(cfg, model_id)
     label = model.label if model is not None else model_id
-    limit = model.get("working_tokens") if model is not None else None
+    threshold = model.get("compact_threshold") if model is not None else None
     l1_digests = []
     for digest in report.l1_digests:
         if digest.folded_chars:
@@ -520,19 +520,18 @@ def render_page(conv):
             sent="no" if digest.in_tail else "yes",
         ))
     measured = commas(int(report.measured)) if report.measured else "none"
-    window = commas(int(limit)) if limit else "not set"
-    if limit and report.measured:
-        gap = int(report.measured) - int(limit)
+    if threshold and report.measured:
+        gap = int(report.measured) - int(threshold)
         if gap > 0:
-            headroom = f"{commas(gap)} over"
+            headroom = f"{commas(gap)} over the threshold of {commas(int(threshold))}"
         elif gap < 0:
-            headroom = f"{commas(-gap)} under"
+            headroom = f"{commas(-gap)} under the threshold of {commas(int(threshold))}"
         else:
-            headroom = "at the window"
-    elif not limit:
-        headroom = "no window"
+            headroom = f"at the threshold of {commas(int(threshold))}"
+    elif not threshold:
+        headroom = "no threshold set"
     else:
-        headroom = "no count"
+        headroom = f"threshold {commas(int(threshold))}"
     user_line_avg = report.user_line_chars // report.user_lines if report.user_lines else 0
     reply_avg = report.reply_chars // report.replies if report.replies else 0
     # Each step's saving is the difference between neighbouring lines, in
@@ -567,7 +566,7 @@ def render_page(conv):
         ),
     ]
     stats = Box(
-        status=status_line(report, limit),
+        status=status_line(report, threshold),
         model_label=label,
         model_id=model_id,
         compaction_model=compactor.model,
@@ -576,7 +575,6 @@ def render_page(conv):
         l1_range_replies=commas(compactor.l1_range_replies),
         l2_range_digests=commas(compactor.l2_range_digests),
         measured=measured,
-        window=window,
         headroom=headroom,
         gathered_messages=commas(report.gathered_messages),
         gathered_tokens=commas(gathered_tokens),

@@ -1029,7 +1029,7 @@ def _measured_log(replies_outside, prompt_tokens):
 
 
 async def test_compaction_button():
-    """The header button appears only when a range is ready at the window."""
+    """The header button appears only when a range is ready at the threshold."""
     with tempfile.TemporaryDirectory() as tmp:
         prompts_dir = Path(tmp) / "prompts"
         prompts_dir.mkdir()
@@ -1039,7 +1039,7 @@ async def test_compaction_button():
             httpx.MockTransport(lambda request: httpx.Response(500)),
             prompts_dir,
         )
-        app.cfg.models[0].working_tokens = 40
+        app.cfg.models[0].compact_threshold = 40
 
         async def page(conversation_id):
             response = await client.get(f"/c/{conversation_id}")
@@ -1060,7 +1060,7 @@ async def test_compaction_button():
             assert 'action="/do-compact"' not in shown
             assert (
                 'title="The last reply used 40 prompt tokens. '
-                'The working window for GPT-4o mini is 40."'
+                'The threshold for GPT-4o mini is 40."'
             ) in shown
             board = await client.get(f"/c/{ready.id}/compact")
             assert board.status_code == 200
@@ -1069,20 +1069,20 @@ async def test_compaction_button():
             assert 'id="compact-start"' in board_html
             assert "Compact one L1 range" in board_html
             assert "Each click compacts one L1 range." in board_html
-            assert "The last reply is at the working window." in board_html
+            assert "The last reply is at the threshold." in board_html
             assert "GPT-4o mini" in board_html
             assert "~x-ai/grok-latest" in board_html
             assert "1 L1 range is ready." in board_html
             missing = await client.get("/c/999/compact")
             assert missing.status_code == 404
 
-            app.cfg.models[0].working_tokens = 10000
+            app.cfg.models[0].compact_threshold = 10000
             under = await client.get(f"/c/{ready.id}/compact")
             assert under.status_code == 200
             under_html = await under.get_data(as_text=True)
             assert 'id="compact-start"' in under_html
             assert ">Compact</a>" not in await page(ready.id)
-            app.cfg.models[0].working_tokens = 40
+            app.cfg.models[0].compact_threshold = 40
 
             short, _ = _measured_log(9, 40)
             assert ">Compact</a>" not in await page(short.id)
@@ -1095,7 +1095,7 @@ async def test_compaction_button():
             _digest(1, reply_ids[0] - 1, reply_ids[-1], "OBJECT")
             assert "/do-compact" not in await page(done.id)
 
-            app.cfg.models[0].working_tokens = None
+            app.cfg.models[0].compact_threshold = None
             assert "/do-compact" not in await page(ready.id)
 
 
@@ -1411,7 +1411,7 @@ async def test_do_l2():
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
         app.cfg.compaction.raw_tail = 0
         app.cfg.compaction.l2_range_digests = 2
-        app.cfg.models[0].working_tokens = 7
+        app.cfg.models[0].compact_threshold = 7
         async with app.test_client() as client:
             missing = await client.post("/do-l2-compact", form={"conversation_id": 999})
             assert missing.status_code == 404
@@ -1441,9 +1441,9 @@ async def test_do_l2():
             assert ">Compact</a>" in html
             assert (
                 'title="The last reply used 7 prompt tokens. '
-                'The working window for GPT-4o mini is 7."'
+                'The threshold for GPT-4o mini is 7."'
             ) in html
-            app.cfg.models[0].working_tokens = 10000
+            app.cfg.models[0].compact_threshold = 10000
             assert ">Compact</a>" not in await (await client.get(f"/c/{conv.id}")).get_data(as_text=True)
             board = await client.get(f"/c/{conv.id}/compact")
             board_html = await board.get_data(as_text=True)
@@ -1455,7 +1455,7 @@ async def test_do_l2():
             assert "L1 digests applied" in board_html
             assert "L2 digests applied, what we send" in board_html
             assert "Folded into L2 digests, not sent" in board_html
-            app.cfg.models[0].working_tokens = 7
+            app.cfg.models[0].compact_threshold = 7
 
             first_text = "  " + _l2() + "\n"
             second_text = _l2(where="hall")

@@ -14,6 +14,7 @@ code disagrees with this list, the list is right and the code is behind.
 |---|---|
 | **compact**, compaction | Replace older messages with something smaller so the request fits. The only verb for the act. |
 | **compaction model** | The model that compacts, named in `config.compaction.model`. |
+| **threshold** | The prompt count, per chat model, at which compaction is called for: `compact_threshold` on the model. A guide line, since compaction is manual. |
 | **L1**, **L2** | The two layers of compaction. L2 compacts L1 digests. The L stands for layer. |
 | **layer** | Which of the two a digest belongs to. Prose says "an L1 digest", never "first level". |
 | **digest** | The stored result of one compaction call, at either layer. One row of the table. "L1 digest" or "L2 digest" when the layer matters. |
@@ -37,7 +38,7 @@ code disagrees with this list, the list is right and the code is behind.
 Words that are gone and must not come back: compress, compressor,
 record, object, body, clump, span, group, prefix, previous, covered,
 omitted, skipped, replaced, eligible, unfinished, leftover, "still
-raw", "first level", assistants and users as nouns.
+raw", "first level", "working window", assistants and users as nouns.
 
 ### Where the code still lags the glossary
 

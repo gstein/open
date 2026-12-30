@@ -151,15 +151,15 @@ def _view(row):
 def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     """Hover text when compaction is warranted, else None.
 
-    The selected chat model has a working_tokens limit, the latest
-    reply's prompt count has reached it, and an L1 or L2 range is ready
-    outside the raw tail. The text names both numbers.
+    The selected chat model has a threshold, the latest reply's prompt
+    count has reached it, and an L1 or L2 range is ready outside the
+    raw tail. The text names both numbers.
     """
     model = find_model(cfg, model_id)
     if model is None or prompt_tokens is None:
         return None
-    limit = model.get("working_tokens")
-    if not limit or int(prompt_tokens) < int(limit):
+    threshold = model.get("compact_threshold")
+    if not threshold or int(prompt_tokens) < int(threshold):
         return None
     l1_ready = APP.compactor.next_l1_range(conv) is not None
     l2_ready = APP.compactor.next_l2_range(conv) is not None
@@ -167,7 +167,7 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
         return None
     return (
         f"The last reply used {int(prompt_tokens)} prompt tokens. "
-        f"The working window for {model.label} is {int(limit)}."
+        f"The threshold for {model.label} is {int(threshold)}."
     )
 
 

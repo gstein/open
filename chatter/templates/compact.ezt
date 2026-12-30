@@ -62,7 +62,7 @@
 [if-any stats.floor]<p class="mb-4">[stats.floor]</p>[end]
 
 <h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
-<p>Last reply: [stats.measured] prompt tokens. Window: [stats.window], [stats.headroom].</p>
+<p>Last reply: [stats.measured] prompt tokens, [stats.headroom].</p>
 <p class="small text-muted">No new user line. Four characters per token. A stored digest is sent in place of that reply. The tail is sent as written, even when a digest is anchored in it.</p>
 <div class="table-responsive mb-4">
   <table class="table table-sm align-middle">

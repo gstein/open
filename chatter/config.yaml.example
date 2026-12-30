@@ -19,15 +19,17 @@ openrouter:
   title: "chatter"
 
 # Offered in the send-form dropdown. id is the OpenRouter model slug.
-# working_tokens is that model's own limit, where the log starts to smear.
-# It is not a fraction of the published maximum. Omit it until you have a number.
-# deepseek/deepseek-v4.1-flash-1017 starts at 60000.
+# compact_threshold is the prompt count, in tokens, at which compaction
+# is called for with this model: the workable amount within its context,
+# where the log starts to smear. Not a fraction of the published maximum.
+# Compaction stays manual; the threshold is a guide line, not a trigger.
+# Omit it until you have a number.
 models:
   - id: "openai/gpt-4o-mini"
     label: "GPT-4o mini"
   - id: "openai/gpt-4o-2024-11-20"
     label: "GPT-4o"
-    # working_tokens: 60000
+    # compact_threshold: 100000
 
 # OpenRouter model id for character-sheet extraction. Not shown in the chat dropdown.
 extraction_model: "openai/gpt-4o-mini"
