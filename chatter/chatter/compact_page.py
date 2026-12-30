@@ -29,16 +29,16 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
     """Counts for the compaction dashboard. Does not call a model or write.
 
     One pass over walk(), oldest first, sorts the rows into what the next
-    request would send: the tail as written; outside it, L2 bodies, L1
-    records, user lines and raw replies, with the rows each compaction
+    request would send: the tail as written; outside it, L2 digests, L1
+    digests, user lines and raw replies, with the rows each digest
     replaces counted as omitted. An anchor inside the tail is not applied,
     as in completion_messages, but the rows under it are done, as in
     next_clump. Token estimates are not made here; the page divides
     character totals by four.
 
     Three sizes of that request make the cascade: raw is every message as
-    written; after_l1 puts the applied records in place of their replies
-    and nothing else; gathered puts the applied L2 bodies over their spans
+    written; after_l1 puts the applied L1 digests in place of their replies
+    and nothing else; gathered puts the applied L2 digests over their spans
     too, and is what goes out. The L1 saving is raw less after_l1 and the
     L2 saving is after_l1 less gathered, so the two add up to the whole.
 
@@ -107,8 +107,8 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
 
     before_users = before_user_chars = 0
     before_raw = before_raw_chars = 0
-    record_messages = sent_record = 0
-    l2_anchors = l2_chars = covered_messages = covered_chars = 0
+    l1_sent = l1_sent_chars = 0
+    l2_sent = l2_sent_chars = covered_messages = covered_chars = 0
     eligible = folded = 0
     for i in range(cut):
         row = rows[i]
@@ -120,17 +120,17 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
             if l1 is not None:
                 folded += 1
         if step.l2 is not None:
-            l2_anchors += 1
-            l2_chars += len(step.l2.body)
+            l2_sent += 1
+            l2_sent_chars += len(step.l2.text)
         if l2 is not None:
-            # Under an L2: what it replaced is the user lines and the
-            # L1 records, or a reply as written where no record exists.
+            # Under an L2 digest: what it replaced is the user lines and
+            # the L1 digests, or a reply as written where no digest exists.
             if row.role == "user":
                 covered_messages += 1
                 covered_chars += len(row.content)
             elif step.l1 is not None:
                 covered_messages += 1
-                covered_chars += len(step.l1.body)
+                covered_chars += len(step.l1.text)
             elif l1 is None:
                 covered_messages += 1
                 covered_chars += len(row.content)
@@ -138,58 +138,58 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
             before_users += 1
             before_user_chars += len(row.content)
         elif step.l1 is not None:
-            record_messages += 1
-            sent_record += len(step.l1.body)
+            l1_sent += 1
+            l1_sent_chars += len(step.l1.text)
         elif l1 is None:
             before_raw += 1
             before_raw_chars += len(row.content)
     tail = rows[cut:]
     tail_chars = sum(len(row.content) for row in tail)
     gathered_messages = (
-        1 + before_users + before_raw + record_messages + l2_anchors + len(tail)
+        1 + before_users + before_raw + l1_sent + l2_sent + len(tail)
     )
     gathered = (
         len(conv.prompt_text) + before_user_chars + before_raw_chars
-        + sent_record + l2_chars + tail_chars
+        + l1_sent_chars + l2_sent_chars + tail_chars
     )
 
-    clumps = []
+    l1_digests = []
     for i in range(cut):
-        anchor = steps[i].l1
-        if anchor is None:
+        digest = steps[i].l1
+        if digest is None:
             continue
         replaced = [
-            row for row in rows[_range_start(rows, i, anchor.first_id):i + 1]
+            row for row in rows[_range_start(rows, i, digest.first_id):i + 1]
             if row.role == "assistant"
         ]
-        clumps.append(Box(
-            record_id=anchor.last_id,
+        l1_digests.append(Box(
+            anchor_id=digest.anchor_id,
             folded=len(replaced),
             original_chars=sum(len(row.content) for row in replaced),
-            record_chars=len(anchor.body),
+            text_chars=len(digest.text),
         ))
 
-    spans = []
+    l2_digests = []
     for i, step in enumerate(steps):
         if step.l2 is None:
             continue
         first = _range_start(rows, i, step.l2.first_id)
-        users_n = records_n = omitted = raw = 0
+        users_n = l1_n = omitted = raw = 0
         for j in range(first, i + 1):
             raw += len(rows[j].content)
             if rows[j].role == "user":
                 users_n += 1
                 omitted += len(rows[j].content)
             elif steps[j].l1 is not None:
-                records_n += 1
-                omitted += len(steps[j].l1.body)
-        spans.append(Box(
-            anchor_id=step.l2.last_id,
+                l1_n += 1
+                omitted += len(steps[j].l1.text)
+        l2_digests.append(Box(
+            anchor_id=step.l2.anchor_id,
             users=users_n,
-            records=records_n,
+            l1_count=l1_n,
             raw_chars=raw,
             omitted_chars=omitted,
-            l2_chars=len(step.l2.body),
+            text_chars=len(step.l2.text),
             in_tail=i >= cut,
         ))
 
@@ -234,7 +234,7 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         full = []
         leftover = []
 
-    # The user lines and records next_l2 would collect, oldest first.
+    # The user lines and L1 digests next_l2 would collect, oldest first.
     newest_l2 = -1
     for i in range(cut):
         if steps[i].l2 is not None:
@@ -249,14 +249,14 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
             candidates = []
             break
         if steps[i].l1 is not None:
-            candidates.append(Box(record=True, chars=len(steps[i].l1.body)))
+            candidates.append(Box(digest=True, chars=len(steps[i].l1.text)))
         elif rows[i].role == "user":
-            candidates.append(Box(record=False, chars=len(rows[i].content)))
+            candidates.append(Box(digest=False, chars=len(rows[i].content)))
     group = conv.next_l2(raw_tail, l2_records)
     l2_groups_remaining = group.remaining if group else 0
     if group is not None:
         l2_state = "ready"
-    elif any(item.record for item in candidates):
+    elif any(item.digest for item in candidates):
         l2_state = "short"
     else:
         l2_state = "done"
@@ -266,7 +266,7 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         if not wanted:
             break
         l2_available += item.chars
-        if item.record:
+        if item.digest:
             wanted -= 1
 
     return Box(
@@ -283,25 +283,25 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         sent_before_measured=sent_before,
         raw_messages=1 + len(rows),
         raw_chars=len(conv.prompt_text) + user_chars + assistant_chars,
-        after_l1_messages=gathered_messages - l2_anchors + covered_messages,
-        after_l1_chars=gathered - l2_chars + covered_chars,
+        after_l1_messages=gathered_messages - l2_sent + covered_messages,
+        after_l1_chars=gathered - l2_sent_chars + covered_chars,
         gathered_messages=gathered_messages,
         gathered_chars=gathered,
         before_user_messages=before_users,
         before_user_chars=before_user_chars,
         before_raw_messages=before_raw,
         before_raw_chars=before_raw_chars,
-        record_messages=record_messages,
-        sent_record_chars=sent_record,
+        l1_sent=l1_sent,
+        l1_sent_chars=l1_sent_chars,
         tail_messages=len(tail),
         tail_chars=tail_chars,
         tail_assistants=sum(1 for row in tail if row.role == "assistant"),
         eligible=eligible,
         folded=folded,
-        records=len(clumps),
-        replaced_chars=sum(clump.original_chars for clump in clumps),
-        record_chars=sum(clump.record_chars for clump in clumps),
-        clumps=clumps,
+        l1_count=len(l1_digests),
+        replaced_chars=sum(digest.original_chars for digest in l1_digests),
+        l1_chars=sum(digest.text_chars for digest in l1_digests),
+        l1_digests=l1_digests,
         state=state,
         unfinished=len(unfinished),
         unfinished_chars=sum(len(row.content) for row in unfinished),
@@ -312,16 +312,16 @@ def compaction_report(conv, raw_tail, opening_assistants, clump_assistants, l2_r
         short_by=short_by,
         next_need=next_need,
         next_kind="continuation" if continuation else "opening",
-        next_record_id=clump and clump.record_id,
-        l2_anchors=l2_anchors,
-        l2_chars=l2_chars,
-        l2_saved_chars=covered_chars - l2_chars,
+        next_anchor_id=clump and clump.anchor_id,
+        l2_sent=l2_sent,
+        l2_sent_chars=l2_sent_chars,
+        l2_saved_chars=covered_chars - l2_sent_chars,
         covered_messages=covered_messages,
         covered_chars=covered_chars,
         l2_state=l2_state,
         l2_groups_remaining=l2_groups_remaining,
         l2_available_chars=l2_available,
-        l2_spans=spans,
+        l2_digests=l2_digests,
     )
 
 
@@ -339,7 +339,7 @@ def tokens(chars):
 
 
 def saved_phrase(delta):
-    """Approximate token change. Negative means the stored object is larger."""
+    """Approximate token change. Negative means the stored digest is larger."""
     if delta < 0:
         return f"About {commas(-delta)} more tokens"
     return f"About {commas(delta)} fewer tokens"
@@ -373,22 +373,22 @@ def status_line(report, limit):
 
 def projection_line(report):
     """What a measured ratio would do to the replies that can still be compacted."""
-    if report.records == 0:
+    if report.l1_count == 0:
         return (
-            "No stored record yet, so there is no measured ratio. "
+            "No stored L1 digest yet, so there is no measured ratio. "
             f"The unfinished assistant replies outside the tail are {commas(report.unfinished_chars)} characters, "
             f"about {commas(tokens(report.unfinished_chars))} tokens."
         )
     if report.replaced_chars == 0:
-        return "Stored records replaced assistant replies that had no text."
-    percent = 100 * report.record_chars / report.replaced_chars
+        return "Stored L1 digests replaced assistant replies that had no text."
+    percent = 100 * report.l1_chars / report.replaced_chars
     sentence = (
-        f"Stored records are {percent:.1f}% of the assistant text they replaced "
-        f"({commas(report.record_chars)} of {commas(report.replaced_chars)} characters)."
+        f"Stored L1 digests are {percent:.1f}% of the assistant text they replaced "
+        f"({commas(report.l1_chars)} of {commas(report.replaced_chars)} characters)."
     )
     if report.full_chars == 0:
         return sentence + " No full clump of raw replies is left to estimate."
-    projected = round(report.full_chars * report.record_chars / report.replaced_chars)
+    projected = round(report.full_chars * report.l1_chars / report.replaced_chars)
     after = report.gathered_chars - (report.full_chars - projected)
     verb = "fall" if after < report.gathered_chars else "rise"
     return (
@@ -422,12 +422,12 @@ def next_line(report):
     if report.state == "ready" and report.next_kind == "opening":
         sentence = (
             f"The next clump is the opening of {commas(report.next_need)} assistant replies. "
-            f"The record would be stored on message {report.next_record_id}."
+            f"The digest would be anchored on message {report.next_anchor_id}."
         )
     elif report.state == "ready":
         sentence = (
             f"The next clump is {commas(report.next_need)} assistant replies. "
-            f"The record would be stored on message {report.next_record_id}."
+            f"The digest would be anchored on message {report.next_anchor_id}."
         )
     elif report.state == "short":
         sentence = (
@@ -435,7 +435,7 @@ def next_line(report):
             f"{commas(report.unfinished)} are outside the tail."
         )
     else:
-        sentence = "Every assistant reply outside the raw tail is in a record."
+        sentence = "Every assistant reply outside the raw tail is in a digest."
     if report.leftover_replies and report.state == "ready":
         sentence += (
             f" {commas(report.leftover_replies)} assistant replies remain outside the tail"
@@ -450,27 +450,27 @@ def floor_line(report):
     floor = report.gathered_chars - report.full_chars
     return (
         f"If those remaining full-clump replies contributed nothing, what we will send would be "
-        f"about {commas(tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored records would remain."
+        f"about {commas(tokens(floor))} tokens. The prompt, the user lines, the raw tail, and any stored digests would remain."
     )
 
 
 def l2_note(report):
-    """A ratio sentence once an L2 exists. Until then the gross size is not guessed."""
-    if report.l2_anchors == 0 and report.l2_available_chars:
+    """A ratio sentence once an L2 digest exists. Until then the gross size is not guessed."""
+    if report.l2_sent == 0 and report.l2_available_chars:
         return (
-            "No stored L2 yet, so the available figure is the size of that prefix. "
-            "The object that would replace it is not guessed."
+            "No stored L2 digest yet, so the available figure is the size of that prefix. "
+            "The digest that would replace it is not guessed."
         )
-    if report.l2_anchors == 0 or report.covered_chars == 0:
+    if report.l2_sent == 0 or report.covered_chars == 0:
         return None
-    percent = 100 * report.l2_chars / report.covered_chars
+    percent = 100 * report.l2_sent_chars / report.covered_chars
     sentence = (
-        f"Stored L2 objects are {percent:.1f}% of the user lines and records they replaced "
-        f"({commas(report.l2_chars)} of {commas(report.covered_chars)} characters)."
+        f"Stored L2 digests are {percent:.1f}% of the user lines and L1 digests they replaced "
+        f"({commas(report.l2_sent_chars)} of {commas(report.covered_chars)} characters)."
     )
     if report.l2_available_chars == 0:
         return sentence + " No full L2 group is left to estimate."
-    projected = round(report.l2_available_chars * report.l2_chars / report.covered_chars)
+    projected = round(report.l2_available_chars * report.l2_sent_chars / report.covered_chars)
     return (
         sentence
         + f" At that ratio, the {commas(report.l2_available_chars)} characters still available"
@@ -492,29 +492,29 @@ def render_page(conv):
     model = find_model(cfg, model_id)
     label = model.label if model is not None else model_id
     limit = model.get("working_tokens") if model is not None else None
-    clumps = []
-    for clump in report.clumps:
-        if clump.original_chars:
-            percent = f"{100 * clump.record_chars / clump.original_chars:.1f}%"
+    l1_digests = []
+    for digest in report.l1_digests:
+        if digest.original_chars:
+            percent = f"{100 * digest.text_chars / digest.original_chars:.1f}%"
         else:
             percent = "n/a"
-        clumps.append(Box(
-            record_id=clump.record_id,
-            folded=clump.folded,
-            original=commas(clump.original_chars),
-            record=commas(clump.record_chars),
+        l1_digests.append(Box(
+            anchor_id=digest.anchor_id,
+            folded=digest.folded,
+            original=commas(digest.original_chars),
+            text=commas(digest.text_chars),
             percent=percent,
         ))
-    spans = []
-    for span in report.l2_spans:
-        spans.append(Box(
-            anchor_id=span.anchor_id,
-            records=commas(span.records),
-            users=commas(span.users),
-            raw=commas(span.raw_chars),
-            omitted=commas(span.omitted_chars),
-            l2=commas(span.l2_chars),
-            sent="no" if span.in_tail else "yes",
+    l2_digests = []
+    for digest in report.l2_digests:
+        l2_digests.append(Box(
+            anchor_id=digest.anchor_id,
+            l1_count=commas(digest.l1_count),
+            users=commas(digest.users),
+            raw=commas(digest.raw_chars),
+            omitted=commas(digest.omitted_chars),
+            text=commas(digest.text_chars),
+            sent="no" if digest.in_tail else "yes",
         ))
     measured = commas(int(report.measured)) if report.measured else "none"
     window = commas(int(limit)) if limit else "not set"
@@ -547,7 +547,7 @@ def render_page(conv):
             available="",
         ),
         Box(
-            stage="After L1, a record in place of each finished clump",
+            stage="After L1, an L1 digest in place of each finished clump",
             messages=commas(report.after_l1_messages),
             chars=commas(report.after_l1_chars),
             tokens=commas(after_l1_tokens),
@@ -555,12 +555,12 @@ def render_page(conv):
             available=f"{commas(tokens(report.full_chars))} tokens of assistant text",
         ),
         Box(
-            stage="After L2, an object in place of each finished span. Will send.",
+            stage="After L2, an L2 digest in place of each finished span. Will send.",
             messages=commas(report.gathered_messages),
             chars=commas(report.gathered_chars),
             tokens=commas(gathered_tokens),
             saved=saved_phrase(after_l1_tokens - gathered_tokens),
-            available=f"{commas(tokens(report.l2_available_chars))} tokens of user lines and records",
+            available=f"{commas(tokens(report.l2_available_chars))} tokens of user lines and L1 digests",
         ),
     ]
     stats = Box(
@@ -595,12 +595,12 @@ def render_page(conv):
         before_raw_messages=commas(report.before_raw_messages),
         before_raw_chars=commas(report.before_raw_chars),
         before_raw_tokens=commas(tokens(report.before_raw_chars)),
-        record_messages=commas(report.record_messages),
-        sent_record_chars=commas(report.sent_record_chars),
-        sent_record_tokens=commas(tokens(report.sent_record_chars)),
-        l2_anchors=commas(report.l2_anchors),
-        l2_chars=commas(report.l2_chars),
-        l2_tokens=commas(tokens(report.l2_chars)),
+        l1_sent=commas(report.l1_sent),
+        l1_sent_chars=commas(report.l1_sent_chars),
+        l1_sent_tokens=commas(tokens(report.l1_sent_chars)),
+        l2_sent=commas(report.l2_sent),
+        l2_sent_chars=commas(report.l2_sent_chars),
+        l2_sent_tokens=commas(tokens(report.l2_sent_chars)),
         covered_messages=commas(report.covered_messages),
         covered_chars=commas(report.covered_chars),
         prompt_tokens_est=commas(tokens(report.prompt_chars)),
@@ -613,7 +613,7 @@ def render_page(conv):
         tail_users=commas(report.tail_messages - report.tail_assistants),
         eligible=commas(report.eligible),
         folded=commas(report.folded),
-        records=commas(report.records),
+        l1_count=commas(report.l1_count),
         unfinished=commas(report.unfinished),
         unfinished_chars=commas(report.unfinished_chars),
         clumps_remaining=commas(report.clumps_remaining),
@@ -621,10 +621,10 @@ def render_page(conv):
         projection=projection_line(report),
         observed=observed_line(report),
         floor=floor_line(report),
-        has_records=ezt.boolean(report.clumps),
-        clumps=clumps,
-        has_l2=ezt.boolean(report.l2_spans),
-        spans=spans,
+        has_l1=ezt.boolean(report.l1_digests),
+        l1_digests=l1_digests,
+        has_l2=ezt.boolean(report.l2_digests),
+        l2_digests=l2_digests,
         l2_note=l2_note(report),
         can_run=ezt.boolean(report.state == "ready"),
         can_l2=ezt.boolean(report.l2_groups_remaining),
@@ -650,7 +650,7 @@ async def _compact_one(conv):
     if "reason" in result:
         return quart.jsonify(**result)
     return quart.jsonify(
-        record_id=result.record_id,
+        anchor_id=result.anchor_id,
         folded=result.folded,
         duration=result.duration,
         saved=saved_phrase(result.saved_tokens),

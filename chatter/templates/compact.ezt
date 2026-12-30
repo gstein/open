@@ -30,7 +30,7 @@
 <ul id="compact-log" class="mb-4"></ul>
 
 <h2 class="h6 text-uppercase text-muted">Work</h2>
-<p class="small text-muted">The next request at three sizes. Each line is the one above with one more layer applied, and saved at this step is the drop from that line, in tokens, so the two steps add up to the whole. Still available is what one more pass of that layer could take out of the current send: the text a full clump or span would replace, gross, before the object that stands in for it.</p>
+<p class="small text-muted">The next request at three sizes. Each line is the one above with one more layer applied, and saved at this step is the drop from that line, in tokens, so the two steps add up to the whole. Still available is what one more pass of that layer could take out of the current send: the text a full clump or span would replace, gross, before the digest that stands in for it.</p>
 <div class="table-responsive mb-3">
   <table class="table table-sm align-middle">
     <thead>
@@ -63,7 +63,7 @@
 
 <h2 class="h6 text-uppercase text-muted">What the next completion would send</h2>
 <p>Last reply: [stats.measured] prompt tokens. Window: [stats.window], [stats.headroom].</p>
-<p class="small text-muted">No new user line. Four characters per token. A stored record is sent in place of that reply. The tail is sent as written, even when a compact is stored on it.</p>
+<p class="small text-muted">No new user line. Four characters per token. A stored digest is sent in place of that reply. The tail is sent as written, even when a digest is anchored in it.</p>
 <div class="table-responsive mb-4">
   <table class="table table-sm align-middle">
     <thead>
@@ -73,8 +73,8 @@
       <tr><td>System prompt</td><td class="text-end">1</td><td class="text-end">[stats.prompt_chars]</td><td class="text-end">[stats.prompt_tokens_est]</td></tr>
       <tr><td>User lines, before the tail</td><td class="text-end">[stats.before_user_messages]</td><td class="text-end">[stats.before_user_chars]</td><td class="text-end">[stats.before_user_tokens]</td></tr>
       <tr><td>Assistant text still raw, before the tail</td><td class="text-end">[stats.before_raw_messages]</td><td class="text-end">[stats.before_raw_chars]</td><td class="text-end">[stats.before_raw_tokens]</td></tr>
-      <tr><td>Stored records, compacted assistant replies</td><td class="text-end">[stats.record_messages]</td><td class="text-end">[stats.sent_record_chars]</td><td class="text-end">[stats.sent_record_tokens]</td></tr>
-      <tr><td>L2 spans</td><td class="text-end">[stats.l2_anchors]</td><td class="text-end">[stats.l2_chars]</td><td class="text-end">[stats.l2_tokens]</td></tr>
+      <tr><td>L1 digests, in place of the replies they folded</td><td class="text-end">[stats.l1_sent]</td><td class="text-end">[stats.l1_sent_chars]</td><td class="text-end">[stats.l1_sent_tokens]</td></tr>
+      <tr><td>L2 digests, in place of their spans</td><td class="text-end">[stats.l2_sent]</td><td class="text-end">[stats.l2_sent_chars]</td><td class="text-end">[stats.l2_sent_tokens]</td></tr>
       <tr><td>Raw tail, [stats.tail_assistants] assistant and [stats.tail_users] user messages</td><td class="text-end">[stats.tail_messages]</td><td class="text-end">[stats.tail_chars]</td><td class="text-end">[stats.tail_tokens]</td></tr>
       <tr><th>Will send</th><th class="text-end">[stats.gathered_messages]</th><th class="text-end">[stats.gathered_chars]</th><th class="text-end">[stats.gathered_tokens]</th></tr>
       <tr class="text-muted">
@@ -121,9 +121,9 @@
   </div>
   <div class="col-6 col-lg-3">
     <div class="card h-100"><div class="card-body">
-      <div class="text-muted small">Records</div>
-      <div class="fs-4">[stats.records]</div>
-      <div class="small">one JSON object per finished clump</div>
+      <div class="text-muted small">L1 digests</div>
+      <div class="fs-4">[stats.l1_count]</div>
+      <div class="small">one JSON digest per finished clump</div>
     </div></div>
   </div>
   <div class="col-6 col-lg-3">
@@ -145,28 +145,28 @@
   L2 group [stats.l2_records].
 </p>
 
-[if-any stats.has_records]
+[if-any stats.has_l1]
 <details class="mb-4">
   <summary class="h6 text-uppercase text-muted">Finished clumps</summary>
   <div class="table-responsive mt-2">
     <table class="table table-sm align-middle">
       <thead>
         <tr>
-          <th>Record on message</th>
+          <th>Anchored on message</th>
           <th class="text-end">Replies folded</th>
           <th class="text-end">Assistant characters</th>
-          <th class="text-end">Record characters</th>
-          <th class="text-end">Record / text</th>
+          <th class="text-end">Digest characters</th>
+          <th class="text-end">Digest / text</th>
         </tr>
       </thead>
       <tbody>
-[for stats.clumps]
+[for stats.l1_digests]
         <tr>
-          <td>[stats.clumps.record_id]</td>
-          <td class="text-end">[stats.clumps.folded]</td>
-          <td class="text-end">[stats.clumps.original]</td>
-          <td class="text-end">[stats.clumps.record]</td>
-          <td class="text-end">[stats.clumps.percent]</td>
+          <td>[stats.l1_digests.anchor_id]</td>
+          <td class="text-end">[stats.l1_digests.folded]</td>
+          <td class="text-end">[stats.l1_digests.original]</td>
+          <td class="text-end">[stats.l1_digests.text]</td>
+          <td class="text-end">[stats.l1_digests.percent]</td>
         </tr>
 [end]
       </tbody>
@@ -177,31 +177,31 @@
 
 [if-any stats.has_l2]
 <details class="mb-4">
-  <summary class="h6 text-uppercase text-muted">L2 spans</summary>
-  <p class="small text-muted mt-2 mb-1">Each span at three sizes, in characters: the messages as written, the records and user lines the L2 read, and the L2 object.</p>
+  <summary class="h6 text-uppercase text-muted">L2 digests</summary>
+  <p class="small text-muted mt-2 mb-1">Each span at three sizes, in characters: the messages as written, the L1 digests and user lines the L2 read, and the L2 digest.</p>
   <div class="table-responsive">
     <table class="table table-sm align-middle">
       <thead>
         <tr>
           <th>Anchor on message</th>
-          <th class="text-end">Records</th>
+          <th class="text-end">L1 digests</th>
           <th class="text-end">User lines</th>
           <th class="text-end">Raw</th>
           <th class="text-end">After L1</th>
-          <th class="text-end">L2 object</th>
+          <th class="text-end">L2 digest</th>
           <th class="text-end">Sent</th>
         </tr>
       </thead>
       <tbody>
-[for stats.spans]
+[for stats.l2_digests]
         <tr>
-          <td>[stats.spans.anchor_id]</td>
-          <td class="text-end">[stats.spans.records]</td>
-          <td class="text-end">[stats.spans.users]</td>
-          <td class="text-end">[stats.spans.raw]</td>
-          <td class="text-end">[stats.spans.omitted]</td>
-          <td class="text-end">[stats.spans.l2]</td>
-          <td class="text-end">[stats.spans.sent]</td>
+          <td>[stats.l2_digests.anchor_id]</td>
+          <td class="text-end">[stats.l2_digests.l1_count]</td>
+          <td class="text-end">[stats.l2_digests.users]</td>
+          <td class="text-end">[stats.l2_digests.raw]</td>
+          <td class="text-end">[stats.l2_digests.omitted]</td>
+          <td class="text-end">[stats.l2_digests.text]</td>
+          <td class="text-end">[stats.l2_digests.sent]</td>
         </tr>
 [end]
       </tbody>
@@ -265,7 +265,7 @@
           return;
         }
         if (payload.reason) {
-          var about = payload.record_id || payload.anchor_id;
+          var about = payload.anchor_id;
           if (about) {
             line("Message " + about + " was not stored. " + payload.reason);
           }
@@ -288,7 +288,7 @@
   }
   if (start) {
     watch(start, "/do-compact", "Compacting.", function (payload) {
-      return "Message " + payload.record_id
+      return "Message " + payload.anchor_id
         + " stored. Folded " + payload.folded
         + ". " + payload.saved
         + ". " + payload.duration + " seconds. "

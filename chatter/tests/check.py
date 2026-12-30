@@ -102,16 +102,16 @@ def _insert(conversation_id, role, content, model=None, prompt_tokens=None):
     return dbmod.db().q_last_id.first_row().id
 
 
-def _compaction(level, first_id, last_id, body, prior_id=None, run_in=None):
-    """Store one compaction over a range. Returns its id."""
+def _digest(layer, first_id, anchor_id, text, prior_id=None, run_in=None):
+    """Store one digest over a range. Returns its id. Writes the table's own column names."""
     return dbmod.db().c_insert_compaction.first_row(
-        level, first_id, last_id, prior_id, body, None, "~alias",
+        layer, first_id, anchor_id, prior_id, text, None, "~alias",
         None, None, None, None, run_in, dbmod.now_local(),
     ).id
 
 
 def _stored(conversation_id):
-    """The compactions anchored in this conversation, keyed by (level, last_id)."""
+    """The digest rows anchored in this conversation, keyed by (layer, anchor id)."""
     dbmod.db().q_compactions.perform()
     return {
         (row.level, row.last_id): row
@@ -139,8 +139,8 @@ def test_collectors():
             _insert(conv.id, "user", "u3"),
             _insert(conv.id, "assistant", "a3", "m"),
         ]
-        record1 = _compaction(1, ids[0], ids[1], "RECORD1")
-        _compaction(1, ids[4], ids[5], "RECORD3")
+        digest1 = _digest(1, ids[0], ids[1], "RECORD1")
+        _digest(1, ids[4], ids[5], "RECORD3")
 
         shown = list(conv.display_messages())
         assert [row.content for row in shown] == ["u1", "a1", "u2", "a2", "u3", "a3"]
@@ -179,18 +179,18 @@ def test_collectors():
             raise AssertionError("missing omit_from should fail")
 
         target = conv.next_clump(2, 1, 1)
-        assert target.record_id == ids[3]
+        assert target.anchor_id == ids[3]
         assert target.first_id == ids[2]
         assert target.folded == 1
         assert target.remaining == 1
-        assert target.prior_id == record1
-        assert target.previous_record == "RECORD1"
+        assert target.prior_id == digest1
+        assert target.prior_text == "RECORD1"
         assert [(row.role, row.content) for row in target.exchanges] == [
             ("user", "u2"),
             ("assistant", "a2"),
         ]
 
-        _compaction(1, ids[2], ids[3], "RECORD2", prior_id=record1)
+        _digest(1, ids[2], ids[3], "RECORD2", prior_id=digest1)
         assert conv.next_clump(2, 1, 1) is None
 
         child = conv.fork("Child", "Terse", "Be brief.", ids[1])
@@ -209,11 +209,11 @@ def test_collectors():
         first_reply = _insert(first.id, "assistant", "a1", "m")
         _insert(first.id, "user", "u2")
         opening = first.next_clump(0, 1, 1)
-        assert opening.record_id == first_reply
+        assert opening.anchor_id == first_reply
         assert opening.first_id == first_user
         assert opening.folded == 1
         assert opening.prior_id is None
-        assert opening.previous_record is None
+        assert opening.prior_text is None
         assert [(row.role, row.content) for row in opening.exchanges] == [
             ("user", "u1"),
             ("assistant", "a1"),
@@ -226,25 +226,25 @@ def test_collectors():
             raise AssertionError("a clump size below 1 should fail")
 
 
-def test_record_note():
+def test_digest_note():
     """A JSON assistant turn gets one system line after the tweak."""
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
         user_id = _insert(conv.id, "user", "u1")
         reply_id = _insert(conv.id, "assistant", "a1", "m")
-        _compaction(1, user_id, reply_id, _record())
+        _digest(1, user_id, reply_id, _l1())
         sent = conv.completion_messages("u2", raw_tail=0)
-        assert sent[-3]["content"] == _record()
-        assert sent[-2] == {"role": "system", "content": conversation._RECORD_NOTE}
+        assert sent[-3]["content"] == _l1()
+        assert sent[-2] == {"role": "system", "content": conversation._DIGEST_NOTE}
         assert sent[-1] == {"role": "user", "content": "u2"}
         tweaked = conv.completion_messages("u2", raw_tail=0, tweak="Stop the tic.")
         assert tweaked[-3] == {"role": "system", "content": "Stop the tic."}
-        assert tweaked[-2] == {"role": "system", "content": conversation._RECORD_NOTE}
+        assert tweaked[-2] == {"role": "system", "content": conversation._DIGEST_NOTE}
         assert tweaked[-1] == {"role": "user", "content": "u2"}
         prose = conv.completion_messages("u2", omit_from=user_id, raw_tail=0)
         assert prose[-1] == {"role": "user", "content": "u2"}
-        assert conversation._RECORD_NOTE not in [message["content"] for message in prose]
+        assert conversation._DIGEST_NOTE not in [message["content"] for message in prose]
 
 
 def test_straddle():
@@ -263,7 +263,7 @@ def test_straddle():
         fork_reply = _insert(fork.id, "assistant", "a3", "m")
 
         # Compacted from the fork: the range starts on the parent's rows.
-        _compaction(1, p[0], fork_reply, "FORKREC", run_in=fork.id)
+        _digest(1, p[0], fork_reply, "FORKREC", run_in=fork.id)
         assert fork.completion_messages("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "user", "content": "u1"},
@@ -287,7 +287,7 @@ def test_straddle():
         # The parent carries on and compacts the same shared rows into its own range.
         _insert(parent.id, "user", "u3p")
         parent_reply = _insert(parent.id, "assistant", "a3p", "m")
-        _compaction(1, p[0], parent_reply, "PARENTREC", run_in=parent.id)
+        _digest(1, p[0], parent_reply, "PARENTREC", run_in=parent.id)
         assert parent.completion_messages("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "user", "content": "u1"},
@@ -314,7 +314,7 @@ def test_straddle():
         ]
 
         # An L2 over the same straddling range wins where it applies.
-        _compaction(2, p[0], fork_reply, "L2FORK", run_in=fork.id)
+        _digest(2, p[0], fork_reply, "L2FORK", run_in=fork.id)
         assert fork.completion_messages("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "L2FORK"},
@@ -343,12 +343,12 @@ def test_clumps():
         # Four assistant replies sit outside a tail of one pair. Ten do not.
         assert conv.next_clump(2, 10, 5) is None
         clump = conv.next_clump(2, 2, 2)
-        assert clump.previous_record is None
+        assert clump.prior_text is None
         assert clump.prior_id is None
         assert clump.first_id == ids[0]
         assert clump.folded == 2
         assert clump.remaining == 2
-        assert clump.record_id == reply_ids[1]
+        assert clump.anchor_id == reply_ids[1]
         assert [(row.role, row.content) for row in clump.exchanges] == [
             ("user", "u1"),
             ("assistant", "a1"),
@@ -356,7 +356,7 @@ def test_clumps():
             ("assistant", "a2"),
         ]
 
-        obj = _compaction(1, ids[0], reply_ids[1], "OBJECT")
+        obj = _digest(1, ids[0], reply_ids[1], "OBJECT")
         assert [row.content for row in conv.display_messages()][:2] == ["u1", "a1"]
         sent = conv.completion_messages("u6", raw_tail=2)
         assert sent == [
@@ -374,12 +374,12 @@ def test_clumps():
         ]
 
         nxt = conv.next_clump(2, 2, 2)
-        assert nxt.previous_record == "OBJECT"
+        assert nxt.prior_text == "OBJECT"
         assert nxt.prior_id == obj
         assert nxt.first_id == ids[4]
         assert nxt.folded == 2
         assert nxt.remaining == 1
-        assert nxt.record_id == reply_ids[3]
+        assert nxt.anchor_id == reply_ids[3]
         assert [(row.role, row.content) for row in nxt.exchanges] == [
             ("user", "u3"),
             ("assistant", "a3"),
@@ -388,11 +388,11 @@ def test_clumps():
         ]
 
         # A record anchored inside the next span stops the collector.
-        _compaction(1, ids[6], reply_ids[3], "OBJECT2", prior_id=obj)
+        _digest(1, ids[6], reply_ids[3], "OBJECT2", prior_id=obj)
         assert conv.next_clump(2, 2, 2) is None
 
         # The tail stays raw even when a compaction is anchored inside it.
-        _compaction(1, ids[8], reply_ids[4], "TAILOBJ")
+        _digest(1, ids[8], reply_ids[4], "TAILOBJ")
         tailed = conv.completion_messages("u6", raw_tail=2)
         assert tailed[-3:] == [
             {"role": "user", "content": "u5"},
@@ -411,11 +411,11 @@ def test_clumps():
             half_ids.append(_insert(half.id, "user", f"u{n}"))
             half_ids.append(_insert(half.id, "assistant", f"a{n}", "m"))
         one = half.next_clump(0, 2, 2)
-        assert one.record_id == half_ids[3]
+        assert one.anchor_id == half_ids[3]
         assert one.remaining == 1
         # A record anchored in the tail covers the rows under it. With a
         # tail of one row, u3 sits under that anchor: nothing newer waits.
-        _compaction(1, half_ids[4], half_ids[5], "TAIL")
+        _digest(1, half_ids[4], half_ids[5], "TAIL")
         assert half.next_clump(1, 2, 2) is None
 
 
@@ -769,7 +769,7 @@ def _l2(**fields):
     return json.dumps(body)
 
 
-def _record(**fields):
+def _l1(**fields):
     body = {
         "present": ["ann"],
         "where": "kitchen",
@@ -781,9 +781,9 @@ def _record(**fields):
 
 
 def test_clump_request():
-    """The clump request omits an opening record and keeps a later one."""
+    """The clump request omits an opening prior and keeps a later one."""
     opening = Box(
-        previous_record=None,
+        prior_text=None,
         exchanges=[
             Box(id=1, role="user", content="hello\nthere"),
             Box(id=2, role="assistant", content="hi"),
@@ -800,9 +800,9 @@ def test_clump_request():
         {"role": "assistant", "content": "hi"},
     ]
 
-    stored = _record(clock="evening")
+    stored = _l1(clock="evening")
     later = Box(
-        previous_record=stored,
+        prior_text=stored,
         exchanges=[Box(id=3, role="user", content="next")],
     )
     later_body = json.loads(compact.clump_messages("SYSTEM", later)[1]["content"])
@@ -811,12 +811,12 @@ def test_clump_request():
 
 
 def test_l2_request():
-    """The L2 request omits an opening object and embeds records, not their text."""
+    """The L2 request omits an opening prior and embeds L1 digests as objects, not text."""
     opening = Box(
-        previous_l2=None,
+        prior_text=None,
         exchanges=[
             Box(id=1, role="user", content="hello\nthere"),
-            Box(id=2, role="assistant", content=_record()),
+            Box(id=2, role="assistant", content=_l1()),
         ],
     )
     messages = compact.l2_messages("SYSTEM", opening)
@@ -826,11 +826,11 @@ def test_l2_request():
     assert list(body) == ["span"]
     assert body["span"] == [
         {"role": "user", "content": "hello\nthere"},
-        {"role": "assistant", "record": json.loads(_record())},
+        {"role": "assistant", "record": json.loads(_l1())},
     ]
 
     later = Box(
-        previous_l2=_l2(residue=["owes a favor"]),
+        prior_text=_l2(residue=["owes a favor"]),
         exchanges=[Box(id=3, role="user", content="next")],
     )
     later_body = json.loads(compact.l2_messages("SYSTEM", later)[1]["content"])
@@ -838,17 +838,17 @@ def test_l2_request():
     assert list(later_body) == ["previous_l2", "span"]
 
 
-def test_accept_record():
-    """A record is the model's text, unchanged, or a reason and no text."""
-    raw = "  " + _record(clock="") + "\n"
-    accepted = compact.accept_record(raw)
+def test_accept_l1():
+    """An L1 digest is the model's text, unchanged, or a reason and no text."""
+    raw = "  " + _l1(clock="") + "\n"
+    accepted = compact.accept_l1(raw)
     assert accepted.text == raw
     assert "reason" not in accepted
 
-    extra = _record(note="kept")
-    assert compact.accept_record(extra).text == extra
-    assert compact.accept_record(_record(changed=[])).text
-    assert compact.accept_record(_record(present=[])).text
+    extra = _l1(note="kept")
+    assert compact.accept_l1(extra).text == extra
+    assert compact.accept_l1(_l1(changed=[])).text
+    assert compact.accept_l1(_l1(present=[])).text
 
     rejects = {
         "": "not JSON",
@@ -864,13 +864,13 @@ def test_accept_record():
         json.dumps({"present": [], "where": "", "clock": "", "changed": [1]}): "changed is not an array of strings",
     }
     for text, reason in rejects.items():
-        rejected = compact.accept_record(text)
+        rejected = compact.accept_l1(text)
         assert rejected.reason == reason
         assert "text" not in rejected
 
 
 def test_accept_l2():
-    """An L2 object is the model's text, unchanged, or a reason and no text."""
+    """An L2 digest is the model's text, unchanged, or a reason and no text."""
     raw = "  " + _l2(where="") + "\n"
     accepted = compact.accept_l2(raw)
     assert accepted.text == raw
@@ -925,10 +925,10 @@ def test_compaction_report():
         assert report.state == "ready"
         assert report.next_kind == "opening"
         assert report.clumps_remaining == 1
-        assert report.next_record_id == first
-        assert conv.next_clump(2, 1, 1).record_id == first
+        assert report.next_anchor_id == first
+        assert conv.next_clump(2, 1, 1).anchor_id == first
 
-        _compaction(1, uu, first, "RR")
+        _digest(1, uu, first, "RR")
         done = compact_page.compaction_report(conv, 2, 1, 1)
         assert done.state == "done"
         assert done.gathered_chars == 1 + 2 + 2 + 1 + 2
@@ -945,15 +945,15 @@ def test_compaction_report():
         assert done.before_user_messages == 1
         assert done.before_user_chars == 2
         assert done.before_raw_messages == 0
-        assert done.record_messages == 1
+        assert done.l1_sent == 1
         assert done.tail_messages == 2
         assert done.tail_chars == 1 + 2
         assert done.gathered_messages == 5
-        assert done.sent_record_chars == 2
-        assert done.records == 1
+        assert done.l1_sent_chars == 2
+        assert done.l1_count == 1
         assert done.replaced_chars == 4
-        assert done.record_chars == 2
-        assert done.clumps[0].folded == 1
+        assert done.l1_chars == 2
+        assert done.l1_digests[0].folded == 1
         assert conv.next_clump(2, 1, 1) is None
 
         short = Conversation.create("Short", "Helpful", "P")
@@ -970,11 +970,11 @@ def test_compaction_report():
         _insert(older.id, "assistant", "AA", "m")
         older_user = _insert(older.id, "user", "U")
         later = _insert(older.id, "assistant", "BB", "m")
-        _compaction(1, older_user, later, "RR")
+        _digest(1, older_user, later, "RR")
         older_report = compact_page.compaction_report(older, 0, 2, 2)
         assert older_report.state == "done"
         assert older_report.before_raw_messages == 1
-        assert older_report.record_messages == 1
+        assert older_report.l1_sent == 1
         assert older_report.gathered_messages == 1 + 2 + 1 + 1
         assert older.next_clump(0, 2, 2) is None
 
@@ -989,24 +989,24 @@ def test_compaction_report():
         assert wide_report.clumps_remaining == 2
         assert wide_report.full_chars == 2 + 3 + 2 + 4
         assert wide_report.leftover_replies == 0
-        assert wide_report.next_record_id == ids[1]
-        _compaction(1, ids[0] - 1, ids[1], "OBJ")
+        assert wide_report.next_anchor_id == ids[1]
+        _digest(1, ids[0] - 1, ids[1], "OBJ")
         later_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert later_report.state == "ready"
         assert later_report.next_kind == "continuation"
-        assert later_report.records == 1
+        assert later_report.l1_count == 1
         assert later_report.folded == 2
         assert later_report.eligible == 4
         assert later_report.replaced_chars == 2 + 3
-        assert later_report.clumps[0].folded == 2
-        assert later_report.clumps[0].record_id == ids[1]
+        assert later_report.l1_digests[0].folded == 2
+        assert later_report.l1_digests[0].anchor_id == ids[1]
         assert later_report.clumps_remaining == 1
-        assert later_report.next_record_id == ids[3]
+        assert later_report.next_anchor_id == ids[3]
         assert later_report.before_user_messages == 4
         assert later_report.before_user_chars == 4
         assert later_report.before_raw_messages == 2
         assert later_report.before_raw_chars == 2 + 4
-        assert later_report.record_messages == 1
+        assert later_report.l1_sent == 1
         assert later_report.tail_messages == 1
         assert later_report.tail_chars == 4
         assert later_report.gathered_messages == 9
@@ -1103,7 +1103,7 @@ async def test_compaction_button():
             assert "No full clump is ready, so this page has nothing to run." in short_html
 
             done, reply_ids = _measured_log(10, 40)
-            _compaction(1, reply_ids[0] - 1, reply_ids[-1], "OBJECT")
+            _digest(1, reply_ids[0] - 1, reply_ids[-1], "OBJECT")
             assert "/do-compact" not in await page(done.id)
 
             app.cfg.models[0].working_tokens = None
@@ -1158,14 +1158,14 @@ async def test_do_compact():
                 ids.append(_insert(conv.id, "user", f"u{n}"))
                 ids.append(_insert(conv.id, "assistant", f"a{n}", "m", 7 if n == 1 else None))
             reply_ids = ids[1::2]
-            first_text = "  " + _record() + "\n"
-            second_text = _record(clock="the next day")
+            first_text = "  " + _l1() + "\n"
+            second_text = _l1(clock="the next day")
             replies.extend([first_text, second_text])
 
             opened = await client.post("/do-compact", form={"conversation_id": conv.id})
             assert opened.status_code == 200
             opened_body = await opened.get_json()
-            assert opened_body["record_id"] == reply_ids[1]
+            assert opened_body["anchor_id"] == reply_ids[1]
             assert opened_body["folded"] == 2
             assert opened_body["clumps_remaining"] == 1
             assert opened_body["spans_remaining"] == 0
@@ -1210,7 +1210,7 @@ async def test_do_compact():
             continued = await client.post("/do-compact", form={"conversation_id": conv.id})
             assert continued.status_code == 200
             continued_body = await continued.get_json()
-            assert continued_body["record_id"] == reply_ids[3]
+            assert continued_body["anchor_id"] == reply_ids[3]
             assert continued_body["folded"] == 2
             assert continued_body["clumps_remaining"] == 0
             later = json.loads(seen[1]["messages"][1]["content"])
@@ -1230,11 +1230,11 @@ async def test_do_compact():
             _insert(bad.id, "user", "u1")
             bad_first = _insert(bad.id, "assistant", "a1", "m", 7)
             _insert(bad.id, "user", "u2")
-            bad_record = _insert(bad.id, "assistant", "a2", "m")
+            bad_anchor = _insert(bad.id, "assistant", "a2", "m")
             replies.append("nope")
             rejected = await client.post("/do-compact", form={"conversation_id": bad.id})
             assert rejected.status_code == 200
-            assert await rejected.get_json() == {"record_id": bad_record, "reason": "not JSON"}
+            assert await rejected.get_json() == {"anchor_id": bad_anchor, "reason": "not JSON"}
             assert _stored(bad.id) == {}
             assert _message_rows(bad.id)[bad_first].prompt_tokens == 7
 
@@ -1263,13 +1263,13 @@ def test_l2_gather():
             ids.append(_insert(conv.id, "assistant", f"a{n}", "m"))
         reply = ids[1::2]
         for n, reply_id in enumerate(reply, start=1):
-            _compaction(1, ids[2 * (n - 1)], reply_id, f"R{n}")
+            _digest(1, ids[2 * (n - 1)], reply_id, f"R{n}")
 
         waiting = conv.next_l2(0, 2)
         assert waiting.anchor_id == reply[1]
         assert waiting.first_id == ids[0]
         assert waiting.prior_id is None
-        assert waiting.previous_l2 is None
+        assert waiting.prior_text is None
         assert waiting.gross_chars == 8
         assert waiting.remaining == 2
         assert [(row.role, row.content) for row in waiting.exchanges] == [
@@ -1283,7 +1283,7 @@ def test_l2_gather():
         assert both.l2_available_chars == 8 + 8
         assert both.l2_state == "ready"
 
-        span_id = _compaction(2, ids[0], reply[1], "SPAN")
+        span_id = _digest(2, ids[0], reply[1], "SPAN")
         sent = conv.completion_messages("next", raw_tail=0)
         assert sent == [
             {"role": "system", "content": "P"},
@@ -1302,7 +1302,7 @@ def test_l2_gather():
         assert nxt.anchor_id == reply[3]
         assert nxt.first_id == ids[4]
         assert nxt.prior_id == span_id
-        assert nxt.previous_l2 == "SPAN"
+        assert nxt.prior_text == "SPAN"
         assert nxt.remaining == 1
         assert [(row.role, row.content) for row in nxt.exchanges] == [
             ("user", "u3"),
@@ -1312,13 +1312,13 @@ def test_l2_gather():
         ]
         assert conv.next_l2(0, 3) is None
         folded = compact_page.compaction_report(conv, 0, 1, 1, 2)
-        assert folded.l2_anchors == 1
-        assert folded.l2_chars == 4
+        assert folded.l2_sent == 1
+        assert folded.l2_sent_chars == 4
         assert folded.l2_saved_chars == 4
         assert folded.covered_messages == 4
         assert folded.covered_chars == 8
         assert folded.before_user_messages == 2
-        assert folded.record_messages == 2
+        assert folded.l1_sent == 2
         assert folded.gathered_messages == 6
         assert folded.gathered_chars == 1 + 4 + 8
         # The cascade: records the size of their replies, so L1 saves
@@ -1328,19 +1328,19 @@ def test_l2_gather():
         assert folded.after_l1_messages == 9
         assert folded.after_l1_chars == 1 + 16
         assert folded.l2_groups_remaining == 1
-        assert folded.l2_spans[0].anchor_id == reply[1]
-        assert folded.l2_spans[0].in_tail is False
-        assert folded.l2_spans[0].raw_chars == 8
-        assert folded.l2_spans[0].omitted_chars == 8
-        assert folded.l2_spans[0].l2_chars == 4
+        assert folded.l2_digests[0].anchor_id == reply[1]
+        assert folded.l2_digests[0].in_tail is False
+        assert folded.l2_digests[0].raw_chars == 8
+        assert folded.l2_digests[0].omitted_chars == 8
+        assert folded.l2_digests[0].text_chars == 4
         assert folded.l2_available_chars == 8
         assert compact_page.l2_note(folded) == (
-            "Stored L2 objects are 50.0% of the user lines and records they replaced "
+            "Stored L2 digests are 50.0% of the user lines and L1 digests they replaced "
             "(4 of 8 characters). At that ratio, the 8 characters still available "
             "would become about 4 characters."
         )
 
-        _compaction(2, ids[4], reply[3], "SPAN2", prior_id=span_id)
+        _digest(2, ids[4], reply[3], "SPAN2", prior_id=span_id)
         assert conv.completion_messages("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "SPAN"},
@@ -1359,9 +1359,9 @@ def test_l2_gather():
         third = _insert(hole.id, "assistant", "a3", "m")
         _insert(hole.id, "user", "u4")
         fourth = _insert(hole.id, "assistant", "a4", "m")
-        _compaction(1, first - 1, first, "R1")
-        _compaction(1, third - 1, third, "R3")
-        _compaction(1, fourth - 1, fourth, "R4")
+        _digest(1, first - 1, first, "R1")
+        _digest(1, third - 1, third, "R3")
+        _digest(1, fourth - 1, fourth, "R4")
         assert hole.next_l2(0, 2) is None
         assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_groups_remaining == 0
 
@@ -1372,9 +1372,9 @@ def test_l2_gather():
         _insert(tailed.id, "user", "u2")
         inside = _insert(tailed.id, "assistant", "a2", "m")
         first_user = outside - 1
-        _compaction(1, first_user, outside, "R1")
-        _compaction(1, inside - 1, inside, "R2")
-        _compaction(2, first_user, inside, "TAIL")
+        _digest(1, first_user, outside, "R1")
+        _digest(1, inside - 1, inside, "R2")
+        _digest(2, first_user, inside, "TAIL")
         assert tailed.next_l2(2, 1) is None
         assert tailed.completion_messages("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
@@ -1384,7 +1384,7 @@ def test_l2_gather():
             {"role": "assistant", "content": "a2"},
             {"role": "user", "content": "next"},
         ]
-        _compaction(2, first_user, outside, "OLD")
+        _digest(2, first_user, outside, "OLD")
         assert tailed.completion_messages("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "OLD"},
@@ -1431,7 +1431,7 @@ async def test_do_l2():
             short = Conversation.create("Short", "Helpful", "Be helpful.")
             short_user = _insert(short.id, "user", "u1")
             only = _insert(short.id, "assistant", "a1", "m", 7)
-            _compaction(1, short_user, only, _record())
+            _digest(1, short_user, only, _l1())
             waiting = await client.post("/do-l2-compact", form={"conversation_id": short.id})
             assert waiting.status_code == 200
             assert await waiting.get_json() == {"reason": "nothing waiting"}
@@ -1445,9 +1445,9 @@ async def test_do_l2():
                     conv.id, "assistant", f"a{n}", "openai/gpt-4o-mini", 7 if n == 4 else None,
                 ))
             reply_ids = ids[1::2]
-            stored_record = _record()
+            stored_l1 = _l1()
             for n, reply_id in enumerate(reply_ids):
-                _compaction(1, ids[2 * n], reply_id, stored_record)
+                _digest(1, ids[2 * n], reply_id, stored_l1)
             page = await client.get(f"/c/{conv.id}")
             html = await page.get_data(as_text=True)
             assert ">Compact</a>" in html
@@ -1478,7 +1478,7 @@ async def test_do_l2():
             assert opened_body["spans_remaining"] == 1
             assert opened_body["clumps_remaining"] == 0
             assert opened_body["duration"] >= 0
-            gross = len("u1") + len("u2") + 2 * len(stored_record)
+            gross = len("u1") + len("u2") + 2 * len(stored_l1)
             delta = compact_page.tokens(gross - len(first_text))
             assert opened_body["saved"] == compact_page.saved_phrase(delta)
             request = seen[0]
@@ -1507,7 +1507,7 @@ async def test_do_l2():
             assert first_span.completion_tokens == 12
             assert first_span.run_in == conv.id
             assert _prompt_text(first_span.prompt_id).name == "_L2_compress.md"
-            assert stored[1, reply_ids[1]].body == stored_record
+            assert stored[1, reply_ids[1]].body == stored_l1
 
             continued = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
             assert continued.status_code == 200
@@ -1524,10 +1524,10 @@ async def test_do_l2():
             assert second_span.body == second_text
             assert second_span.prompt_id == first_span.prompt_id
             assert stored[2, reply_ids[1]].body == first_text
-            assert stored[1, reply_ids[3]].body == stored_record
+            assert stored[1, reply_ids[3]].body == stored_l1
 
             shown = await (await client.get(f"/c/{conv.id}/compact")).get_data(as_text=True)
-            assert "L2 spans" in shown
+            assert "L2 digests</summary>" in shown
             assert f">{reply_ids[3]}<" in shown
             assert ">yes<" in shown
 
@@ -1536,8 +1536,8 @@ async def test_do_l2():
             bad_first = _insert(bad.id, "assistant", "a1", "m", 7)
             _insert(bad.id, "user", "u2")
             bad_anchor = _insert(bad.id, "assistant", "a2", "m")
-            _compaction(1, bad_first - 1, bad_first, stored_record)
-            _compaction(1, bad_anchor - 1, bad_anchor, stored_record)
+            _digest(1, bad_first - 1, bad_first, stored_l1)
+            _digest(1, bad_anchor - 1, bad_anchor, stored_l1)
             replies.append("nope")
             rejected = await client.post("/do-l2-compact", form={"conversation_id": bad.id})
             assert rejected.status_code == 200
@@ -1551,8 +1551,8 @@ async def test_do_l2():
             bare_first = _insert(bare.id, "assistant", "a1", "m")
             _insert(bare.id, "user", "u2")
             bare_anchor = _insert(bare.id, "assistant", "a2", "m")
-            _compaction(1, bare_first - 1, bare_first, stored_record)
-            _compaction(1, bare_anchor - 1, bare_anchor, stored_record)
+            _digest(1, bare_first - 1, bare_first, stored_l1)
+            _digest(1, bare_anchor - 1, bare_anchor, stored_l1)
             calls = len(seen)
             gone = await client.post("/do-l2-compact", form={"conversation_id": bare.id})
             assert gone.status_code == 200
@@ -1567,8 +1567,8 @@ async def test_do_l2():
             held_first = _insert(held.id, "assistant", "a1", "m")
             _insert(held.id, "user", "u2")
             held_anchor = _insert(held.id, "assistant", "a2", "m")
-            _compaction(1, held_first - 1, held_first, stored_record)
-            _compaction(1, held_anchor - 1, held_anchor, stored_record)
+            _digest(1, held_first - 1, held_first, stored_l1)
+            _digest(1, held_anchor - 1, held_anchor, stored_l1)
             app.compacting.add(held.id)
             busy = await client.post("/do-l2-compact", form={"conversation_id": held.id})
             assert busy.status_code == 409
@@ -1835,12 +1835,12 @@ def main():
     test_load_prompts()
     test_compaction_tables()
     test_collectors()
-    test_record_note()
+    test_digest_note()
     test_straddle()
     test_clumps()
     test_clump_request()
     test_l2_request()
-    test_accept_record()
+    test_accept_l1()
     test_accept_l2()
     test_compaction_report()
     test_l2_gather()

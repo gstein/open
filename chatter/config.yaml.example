@@ -37,13 +37,13 @@ extraction_model: "openai/gpt-4o-mini"
 compaction:
   # Messages left raw at the end of a pass. Older assistant replies are compacted.
   raw_messages: 30
-  # Assistant replies in the first compaction call. The record is stored on
-  # the last. The earlier ones store JSON null.
+  # Assistant replies in the first compaction call. The L1 digest is
+  # anchored on the last of them.
   opening_assistants: 10
   # Assistant replies in each compaction call after the opening.
   clump_assistants: 5
   # Alias. Redirects to the current Grok, which accepts a response schema.
   model: "~x-ai/grok-latest"
-  # First-level records in one L2 span. The object is stored on the last
-  # of them. The prompt is prompts/_L2_compress.md and is not named here.
+  # L1 digests in one L2 span. The L2 digest is anchored on the last of
+  # them. The prompt is prompts/_L2_compress.md and is not named here.
   l2_records: 10

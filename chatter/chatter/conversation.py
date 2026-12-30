@@ -10,7 +10,7 @@ from box import Box
 from chatter import db as dbmod
 
 
-_RECORD_NOTE = (
+_DIGEST_NOTE = (
     "JSON objects in earlier assistant messages are stored records of earlier turns. "
     "Your reply is prose. Never reply with a JSON object."
 )
@@ -60,13 +60,18 @@ class Conversation:
         return out
 
     def _applicable(self):
-        """Compactions this conversation applies, keyed by last_id, as Box(l1, l2).
+        """Digests this conversation applies, keyed by anchor id, as Box(l1, l2).
 
-        A compaction applies when both ends of its range belong to this
+        A digest applies when both ends of its range belong to this
         conversation. Message ids interleave across sibling forks, but two
-        conversations that both hold last_id share every row between
-        first_id and last_id, so the two ends are enough. The raw tail is
-        not considered here: the walk drops an anchor that falls inside it.
+        conversations that both hold the anchor share every row between
+        first_id and the anchor, so the two ends are enough. The raw tail
+        is not considered here: the walk drops an anchor that falls inside
+        it.
+
+        This is where a table row becomes a digest: Box(id, layer,
+        first_id, anchor_id, prior_id, text). The table's own column
+        names, level, last_id and body, are read here and nowhere above.
         """
         cuts = {seg.conversation_id: seg.cut for seg in self.segments()}
 
@@ -78,13 +83,21 @@ class Conversation:
 
         out = {}
         dbmod.db().q_compactions.perform()
-        for item in dbmod.db().q_compactions:
-            if not ours(item.first_id, item.first_conversation_id):
+        for row in dbmod.db().q_compactions:
+            if not ours(row.first_id, row.first_conversation_id):
                 continue
-            if not ours(item.last_id, item.last_conversation_id):
+            if not ours(row.last_id, row.last_conversation_id):
                 continue
-            slot = out.setdefault(item.last_id, Box(l1=None, l2=None))
-            slot["l1" if item.level == 1 else "l2"] = item
+            digest = Box(
+                id=row.id,
+                layer=row.level,
+                first_id=row.first_id,
+                anchor_id=row.last_id,
+                prior_id=row.prior_id,
+                text=row.body,
+            )
+            slot = out.setdefault(digest.anchor_id, Box(l1=None, l2=None))
+            slot["l1" if digest.layer == 1 else "l2"] = digest
         return out
 
     @classmethod
@@ -132,10 +145,10 @@ class Conversation:
     def walk(self):
         """Yield Box(row, l1, l2) for this conversation, newest first.
 
-        l1 and l2 are the compactions anchored on this row that this
+        l1 and l2 are the digests anchored on this row that this
         conversation applies, or None. Every row and every anchor is
         reported. The consumer decides which rows go as written, where
-        the raw tail ends, and what a compaction replaces: the walk only
+        the raw tail ends, and what a digest replaces: the walk only
         names what is there.
         """
         applicable = self._applicable()
@@ -216,8 +229,8 @@ class Conversation:
         earlier, so never meeting it raises ValueError rather than quietly
         sending everything. The last raw_tail messages go as written,
         anchors among them ignored. Older
-        than that, the walk is newest first: an L2 anchor sends its body
-        and nothing else back to its first_id; an L1 anchor sends its body
+        than that, the walk is newest first: an L2 digest sends its text
+        and nothing else back to its first_id; an L1 digest sends its text
         in place of the assistant replies back to its first_id, and the
         user lines among them as written; any other row goes as written.
         The request is that selection oldest first. A tweak, when set, is a
@@ -225,7 +238,8 @@ class Conversation:
         user_text is appended last, so it does not push a stored message
         into the compacted prefix. When an assistant turn in that list is
         a JSON object, a system message after the tweak and before the new
-        user line says the reply is prose.
+        user line says the reply is prose. That note calls digests records,
+        a word for the chat model, not this code.
         """
         history = deque()
         skip_to = None
@@ -248,10 +262,10 @@ class Conversation:
                 continue
             skip_to = None
             if step.l2 is not None:
-                history.appendleft({"role": "assistant", "content": step.l2.body})
+                history.appendleft({"role": "assistant", "content": step.l2.text})
                 skip_to, skip_users = step.l2.first_id, True
             elif step.l1 is not None:
-                history.appendleft({"role": "assistant", "content": step.l1.body})
+                history.appendleft({"role": "assistant", "content": step.l1.text})
                 skip_to, skip_users = step.l1.first_id, False
             else:
                 history.appendleft({"role": row.role, "content": row.content})
@@ -266,7 +280,7 @@ class Conversation:
             message["role"] == "assistant" and _json_object(message["content"])
             for message in messages
         ):
-            messages.append({"role": "system", "content": _RECORD_NOTE})
+            messages.append({"role": "system", "content": _DIGEST_NOTE})
         messages.append({"role": "user", "content": user_text})
         return messages
 
@@ -274,24 +288,24 @@ class Conversation:
         """The next unfinished clump outside the raw tail, or None.
 
         Walk newest first. Past the tail, collect rows until the newest
-        row that is done: one anchoring an applicable record, or one inside
-        the range of a record anchored in the tail. The record anchored
+        row that is done: one anchoring an applicable digest, or one inside
+        the range of a digest anchored in the tail. The L1 digest anchored
         there is the prior. The clump is the oldest clump_assistants
-        replies collected, opening_assistants when no record exists yet,
+        replies collected, opening_assistants when no digest exists yet,
         with the user lines among them. Fewer, and nothing is ready. A
-        record anchored in the tail already covers the rows under it, so
+        digest anchored in the tail already covers the rows under it, so
         they are not compacted twice even though the request sends them
         as written. This method does not call a model and does not write.
 
-        Returns Box(previous_record, prior_id, first_id, record_id, folded,
-        exchanges, remaining). previous_record is the prior's body and
+        Returns Box(prior_text, prior_id, first_id, anchor_id, folded,
+        exchanges, remaining). prior_text is the prior digest's text and
         prior_id its row, both None on the opening. first_id through
-        record_id is the compressor's input. remaining counts the full
+        anchor_id is the compressor's input. remaining counts the full
         clumps the collected replies hold, this one included.
         """
         if opening_assistants < 1 or clump_assistants < 1:
             raise ValueError("clump sizes must be at least 1")
-        previous = None
+        prior = None
         cover_to = None
         collected = []
         for n, step in enumerate(self.walk()):
@@ -301,24 +315,24 @@ class Conversation:
             if n < raw_tail:
                 continue
             if step.l1 is not None or step.l2 is not None:
-                previous = step.l1
+                prior = step.l1
                 break
             if cover_to is not None and step.row.id >= cover_to:
-                # Under a record anchored in the tail. Nothing newer is waiting.
+                # Under a digest anchored in the tail. Nothing newer is waiting.
                 return None
             collected.append(step.row)
         collected.reverse()
         replies = [i for i, row in enumerate(collected) if row.role == "assistant"]
-        size = clump_assistants if previous is not None else opening_assistants
+        size = clump_assistants if prior is not None else opening_assistants
         if len(replies) < size:
             return None
         span = collected[:replies[size - 1] + 1]
         assistants = [row for row in span if row.role == "assistant"]
         return Box(
-            previous_record=previous and previous.body,
-            prior_id=previous and previous.id,
+            prior_text=prior and prior.text,
+            prior_id=prior and prior.id,
             first_id=span[0].id,
-            record_id=assistants[-1].id,
+            anchor_id=assistants[-1].id,
             folded=len(assistants),
             exchanges=[Box(id=row.id, role=row.role, content=row.content) for row in span],
             remaining=1 + (len(replies) - size) // clump_assistants,
@@ -328,27 +342,27 @@ class Conversation:
         """The next unfinished L2 group outside the raw tail, or None.
 
         Walk newest first. Past the tail, collect rows until the newest
-        row anchoring an applicable L2; that L2 is the prior. Among the
-        rows collected, a row anchoring an applicable L1 is a record, a
-        user line goes as written, and a reply folded into a record is
-        skipped. The group is the oldest l2_records records collected with
-        the user lines among them. Fewer, and nothing is ready. A reply
-        that is neither a record nor folded would sit raw inside the span;
+        row anchoring an applicable L2 digest; that digest is the prior.
+        Among the rows collected, a row anchoring an applicable L1 digest
+        is a digest, a user line goes as written, and a reply folded into
+        a digest is skipped. The group is the oldest l2_records digests
+        collected with the user lines among them. Fewer, and nothing is
+        ready. A reply that is neither a digest nor folded would sit raw inside the span;
         the selection rules make that impossible, and met anyway nothing
         is ready rather than a span with a hole. An L2 anchored in the
         tail already covers the rows under it. This method does not call
         a model and does not write.
 
-        Returns Box(previous_l2, prior_id, first_id, anchor_id, exchanges,
-        gross_chars, remaining). previous_l2 is the prior's body and
+        Returns Box(prior_text, prior_id, first_id, anchor_id, exchanges,
+        gross_chars, remaining). prior_text is the prior digest's text and
         prior_id its row, both None on the first span. exchanges are the
-        user lines and the records in order; gross_chars is their size,
+        user lines and the L1 digests in order; gross_chars is their size,
         which is what would leave the chat request. remaining counts the
-        full groups the collected records hold, this one included.
+        full groups the collected digests hold, this one included.
         """
         if l2_records < 1:
             raise ValueError("l2 size must be at least 1")
-        previous = None
+        prior = None
         l2_cover = None
         l1_cover = None
         collected = []
@@ -360,41 +374,41 @@ class Conversation:
                     l2_cover = step.l2.first_id
                 continue
             if step.l2 is not None:
-                previous = step.l2
+                prior = step.l2
                 break
             if l2_cover is not None and step.row.id >= l2_cover:
                 # Under an L2 anchored in the tail. Nothing newer is waiting.
                 return None
             if step.l1 is not None:
-                collected.append(Box(row=step.row, record=step.l1))
+                collected.append(Box(row=step.row, digest=step.l1))
             elif step.row.role == "assistant" and l1_cover is not None and step.row.id >= l1_cover:
                 continue
             else:
-                collected.append(Box(row=step.row, record=None))
+                collected.append(Box(row=step.row, digest=None))
         collected.reverse()
-        records = [i for i, item in enumerate(collected) if item.record is not None]
-        if len(records) < l2_records:
+        digests = [i for i, item in enumerate(collected) if item.digest is not None]
+        if len(digests) < l2_records:
             return None
-        span = collected[:records[l2_records - 1] + 1]
-        if any(item.record is None and item.row.role == "assistant" for item in span):
+        span = collected[:digests[l2_records - 1] + 1]
+        if any(item.digest is None and item.row.role == "assistant" for item in span):
             return None
         exchanges = []
         gross = 0
         for item in span:
-            if item.record is not None:
-                exchanges.append(Box(id=item.row.id, role="assistant", content=item.record.body))
-                gross += len(item.record.body)
+            if item.digest is not None:
+                exchanges.append(Box(id=item.row.id, role="assistant", content=item.digest.text))
+                gross += len(item.digest.text)
             else:
                 exchanges.append(Box(id=item.row.id, role="user", content=item.row.content))
                 gross += len(item.row.content)
         return Box(
-            previous_l2=previous and previous.body,
-            prior_id=previous and previous.id,
+            prior_text=prior and prior.text,
+            prior_id=prior and prior.id,
             first_id=span[0].row.id,
             anchor_id=span[-1].row.id,
             exchanges=exchanges,
             gross_chars=gross,
-            remaining=len(records) // l2_records,
+            remaining=len(digests) // l2_records,
         )
 
     def fork(self, title, prompt_name, prompt_text, cut):

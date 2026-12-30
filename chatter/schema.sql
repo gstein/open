@@ -14,27 +14,30 @@
    prompt_tokens is the prompt count from the completion that wrote an
    assistant reply. User rows leave it empty.
 
-   A compaction is one object the compressor returned, over a range of
-   messages. The range is the compressor's input. For level 1 it runs
-   from the user lines before the first folded reply through the reply
-   that anchors the record; for level 2, from the row after the previous
-   anchor through this anchor. Gather applies a compaction only when
-   first_id and last_id are both in the log it is building, so a range
-   that straddles a fork cut applies on one side of the cut and not the
-   other. Applied, a level 1 body replaces the assistant replies in its
-   range and the user lines still go as written; a level 2 body replaces
-   everything in its range. A compaction whose last_id is inside the raw
-   tail is not applied. Applicable compactions never overlap: both sides
-   of a fork start from the same last applicable record and cut the same
-   sizes, and a straddler never applies to the other side.
+   A digest is one object the compaction model returned, over a range
+   of messages. Each row of compactions is a digest; the table and its
+   columns keep older names until a later migration renames them: level
+   is the digest's layer, last_id is its anchor, body is its text. The
+   range is the model's input. For an L1 digest it runs from the user
+   lines before the first folded reply through the reply that anchors
+   the digest; for an L2 digest, from the row after the prior's anchor
+   through this anchor. Gather applies a digest only when first_id and
+   the anchor are both in the log it is building, so a range that
+   straddles a fork cut applies on one side of the cut and not the
+   other. Applied, an L1 digest replaces the assistant replies in its
+   range and the user lines still go as written; an L2 digest replaces
+   everything in its range. A digest whose anchor is inside the raw
+   tail is not applied. Applicable digests never overlap: both sides
+   of a fork start from the same last applicable digest and cut the
+   same sizes, and a straddler never applies to the other side.
 
-   prior_id is the record the compressor read as input, null on an
-   opening. prompt_id names the prompt text as it was when the call was
-   made; prompt_texts stores each distinct text once. model is what
-   answered, from the response; model_requested is the alias from
-   config. run_in is the conversation whose button was clicked, kept
-   for display only: Gather never filters on it. The unique key is
-   ordered so its index also serves a lookup by last_id alone.
+   prior_id is the digest the model read as input, null on an opening.
+   prompt_id names the prompt text as it was when the call was made;
+   prompt_texts stores each distinct text once. model is what answered,
+   from the response; model_requested is the alias from config. run_in
+   is the conversation whose button was clicked, kept for display only:
+   Gather never filters on it. The unique key is ordered so its index
+   also serves a lookup by anchor alone.
 */
 
 PRAGMA foreign_keys = ON;
