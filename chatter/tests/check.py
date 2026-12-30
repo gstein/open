@@ -23,9 +23,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import httpx
-import quart
 from box import Box
 
+import chatter
 from chatter import compact
 from chatter import compact_page
 from chatter import db as dbmod
@@ -413,15 +413,10 @@ class Capture:
 
 
 def make_app(path: Path, transport, prompts_dir: Path):
+    """Open a fresh database and configure the one APP for this test."""
     dbmod.open_db(path)
-    app = quart.Quart("chatter-test", static_folder=None)
-    conf = cfg()
-    app.secret_key = conf.secret_key
-    app.cfg = conf
-    app.http_transport = transport
-    app.prompts_dir = prompts_dir
-    pages.register(app)
-    return app
+    chatter.configure(cfg(), prompts_dir, transport)
+    return chatter.APP
 
 
 async def test_flow():

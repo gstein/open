@@ -21,9 +21,10 @@ from __future__ import annotations
 import logging
 import pathlib
 
-import quart
 import yaml
 from box import Box
+
+from chatter import APP, configure
 
 _LOGGER = logging.getLogger(__name__)
 THIS_DIR = pathlib.Path(__file__).resolve().parent
@@ -34,11 +35,9 @@ if not _cfg_path.is_file():
     raise SystemExit("Missing config.yaml next to main.py. Copy config.yaml.example and edit it.")
 CFG = Box(yaml.safe_load(open(_cfg_path)))
 
-APP = quart.Quart("chatter", static_folder=None)
-
 
 def create_app():
-    """Open SQLite, register pages. CFG is already loaded at import."""
+    """Open SQLite, configure APP, import the routes. CFG is already loaded."""
     from chatter import db as dbmod
     from chatter import pages
     from chatter import prompts
@@ -46,9 +45,7 @@ def create_app():
     pages.validate_cfg(CFG)
     _ = prompts.load_prompts()
     dbmod.open_db(CFG.sqlite)
-    APP.secret_key = CFG.secret_key
-    APP.cfg = CFG
-    pages.register(APP)
+    configure(CFG)
     return APP
 
 

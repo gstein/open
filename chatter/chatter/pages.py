@@ -1,7 +1,8 @@
 """Quart routes. GET renders ezt. POST /do-* mutates, then 303 See Other.
 
 /do-extract renders the page. /do-compact returns JSON for one clump.
-/do-l2-compact returns JSON for one L2 span.
+/do-l2-compact returns JSON for one L2 span. The routes are registered
+on chatter.APP when this module is imported.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import ezt
 import quart
 from box import Box
 
+from chatter import APP
 from chatter import compact
 from chatter.compact_page import (
     _compact_floor,
@@ -82,7 +84,7 @@ def _see_other(path: str):
 
 
 def _cfg():
-    return quart.current_app.cfg
+    return APP.cfg
 
 
 def _render(name: str, data) -> str:
@@ -100,9 +102,8 @@ def _flashes():
 
 
 def _prompts_dir():
-    override = getattr(quart.current_app, "prompts_dir", None)
-    if override:
-        return pathlib.Path(override)
+    if APP.prompts_dir:
+        return pathlib.Path(APP.prompts_dir)
     return prompts.PROMPTS_DIR
 
 
@@ -377,7 +378,7 @@ async def _compact_one(conv):
         return quart.jsonify(record_id=clump.record_id, reason=str(e))
     messages = compact.clump_messages(system, clump)
     model = str(cfg.compaction.model).strip()
-    transport = getattr(quart.current_app, "http_transport", None)
+    transport = APP.http_transport
     _LOGGER.info(
         f"Compact conversation={conv.id} record={clump.record_id} model={model} "
         f"exchanges={len(clump.exchanges)}"
@@ -432,7 +433,7 @@ async def _l2_one(conv):
         return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
     messages = compact.l2_messages(system, group)
     model = str(cfg.compaction.model).strip()
-    transport = getattr(quart.current_app, "http_transport", None)
+    transport = APP.http_transport
     _LOGGER.info(
         f"L2 conversation={conv.id} anchor={group.anchor_id} model={model} "
         f"lines={len(group.exchanges)}"
@@ -476,14 +477,14 @@ async def _l2_one(conv):
 
 def _tweak(conversation_id):
     """The in-memory prompt tweak for this conversation, or None."""
-    return quart.current_app.tweaks.get(conversation_id) or None
+    return APP.tweaks.get(conversation_id) or None
 
 
 def _copy_tweak(parent_id, child_id):
     """A fork keeps the parent's tweak. A restart still drops both."""
-    tweak = quart.current_app.tweaks.get(parent_id)
+    tweak = APP.tweaks.get(parent_id)
     if tweak:
-        quart.current_app.tweaks[child_id] = tweak
+        APP.tweaks[child_id] = tweak
 
 
 def _history_count(messages):
@@ -491,336 +492,344 @@ def _history_count(messages):
     return sum(message["role"] != "system" for message in messages) - 1
 
 
-def register(app: quart.Quart):
-    """Attach routes to APP. Called after CFG and the database are ready."""
-    app.compacting = set()
-    app.tweaks = {}
+@APP.get("/")
+async def index():
+    page = _page(
+        title="Chatter",
+        prompts=prompts.load_prompts(_prompts_dir()),
+        conversations=_conversation_rows(),
+    )
+    return _render("index.ezt", page)
 
-    @app.get("/")
-    async def index():
-        page = _page(
-            title="Chatter",
-            prompts=prompts.load_prompts(_prompts_dir()),
-            conversations=_conversation_rows(),
-        )
-        return _render("index.ezt", page)
 
-    @app.get("/c/<int:conversation_id>")
-    async def conversation(conversation_id: int):
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        return _render_conversation(conv)
+@APP.get("/c/<int:conversation_id>")
+async def conversation(conversation_id: int):
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    return _render_conversation(conv)
 
-    @app.get("/c/<int:conversation_id>/compact")
-    async def compact_dashboard(conversation_id: int):
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        return _render_compact(conv)
 
-    @app.post("/do-compact")
-    async def do_compact():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        running = quart.current_app.compacting
-        if conversation_id in running:
-            return quart.jsonify(reason="already running"), 409
-        running.add(conversation_id)
-        try:
-            return await _compact_one(conv)
-        finally:
-            running.discard(conversation_id)
+@APP.get("/c/<int:conversation_id>/compact")
+async def compact_dashboard(conversation_id: int):
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    return _render_compact(conv)
 
-    @app.post("/do-l2-compact")
-    async def do_l2_compact():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        running = quart.current_app.compacting
-        if conversation_id in running:
-            return quart.jsonify(reason="already running"), 409
-        running.add(conversation_id)
-        try:
-            return await _l2_one(conv)
-        finally:
-            running.discard(conversation_id)
 
-    @app.post("/do-create-conversation")
-    async def do_create_conversation():
-        form = await quart.request.form
-        name = (form.get("prompt_name") or "").strip()
-        prompt = _find_prompt(name)
-        if prompt is None:
-            await quart.flash(f"Unknown system prompt: {name}", "danger")
-            return _see_other("/")
-        title = (form.get("title") or "").strip() or DEFAULT_TITLE
-        created = Conversation.create(title, prompt.title, prompt.text)
-        _LOGGER.info(f"Created conversation={created.id} prompt={name}")
-        return _see_other(f"/c/{created.id}")
+@APP.post("/do-compact")
+async def do_compact():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    running = APP.compacting
+    if conversation_id in running:
+        return quart.jsonify(reason="already running"), 409
+    running.add(conversation_id)
+    try:
+        return await _compact_one(conv)
+    finally:
+        running.discard(conversation_id)
 
-    @app.post("/do-rename-conversation")
-    async def do_rename_conversation():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        title = (form.get("title") or "").strip()
-        if not title:
-            await quart.flash("A conversation needs a title.", "danger")
-            return _see_other(f"/c/{conversation_id}")
-        if Conversation.load(conversation_id) is None:
-            return "No such conversation", 404
-        dbmod.db().c_rename_conversation.perform(title[:200], conversation_id)
-        _LOGGER.info(f"Renamed conversation={conversation_id}")
-        return _see_other(f"/c/{conversation_id}")
 
-    @app.post("/do-tweak")
-    async def do_tweak():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        if Conversation.load(conversation_id) is None:
-            return "No such conversation", 404
-        tweak = (form.get("tweak") or "").strip()
-        if tweak:
-            quart.current_app.tweaks[conversation_id] = tweak
-        else:
-            quart.current_app.tweaks.pop(conversation_id, None)
-        _LOGGER.info(f"Tweak conversation={conversation_id} chars={len(tweak)}")
-        return _see_other(f"/c/{conversation_id}")
+@APP.post("/do-l2-compact")
+async def do_l2_compact():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    running = APP.compacting
+    if conversation_id in running:
+        return quart.jsonify(reason="already running"), 409
+    running.add(conversation_id)
+    try:
+        return await _l2_one(conv)
+    finally:
+        running.discard(conversation_id)
 
-    @app.post("/do-delete-conversation")
-    async def do_delete_conversation():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        dbmod.db().q_children.perform(conversation_id)
-        if dbmod.db().q_children.fetchall():
-            await quart.flash("This conversation has a fork. Delete the fork first.", "danger")
-            return _see_other(f"/c/{conversation_id}")
-        dbmod.db().c_delete_conversation.perform(conversation_id)
-        quart.current_app.tweaks.pop(conversation_id, None)
-        _LOGGER.info(f"Deleted conversation={conversation_id}")
+
+@APP.post("/do-create-conversation")
+async def do_create_conversation():
+    form = await quart.request.form
+    name = (form.get("prompt_name") or "").strip()
+    prompt = _find_prompt(name)
+    if prompt is None:
+        await quart.flash(f"Unknown system prompt: {name}", "danger")
         return _see_other("/")
+    title = (form.get("title") or "").strip() or DEFAULT_TITLE
+    created = Conversation.create(title, prompt.title, prompt.text)
+    _LOGGER.info(f"Created conversation={created.id} prompt={name}")
+    return _see_other(f"/c/{created.id}")
 
-    @app.post("/do-send")
-    async def do_send():
-        form = await quart.request.form
-        cfg = _cfg()
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        back = f"/c/{conversation_id}"
-        user_text = (form.get("text") or "").strip()
-        if not user_text:
-            await quart.flash("Write a message first.", "danger")
-            return _see_other(back)
-        model_id = (form.get("model") or "").strip()
-        if _model(cfg, model_id) is None:
-            await quart.flash(f"Unknown model: {model_id}", "danger")
-            return _see_other(back)
 
-        # Walk before the insert, or the new row would be sent twice.
-        seen_own_user = False
-        for row in conv.messages():
-            if row.conversation_id == conversation_id and row.role == "user":
-                seen_own_user = True
-                break
-        raw_tail = int(cfg.compaction.raw_messages)
-        messages = conv.completion_messages(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
-        _LOGGER.info(
-            f"Send conversation={conversation_id} model={model_id} history={_history_count(messages)}"
-        )
-        when = dbmod.now_local()
-        dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when, None)
-        user_row = dbmod.db().q_last_id.first_row()
+@APP.post("/do-rename-conversation")
+async def do_rename_conversation():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    title = (form.get("title") or "").strip()
+    if not title:
+        await quart.flash("A conversation needs a title.", "danger")
+        return _see_other(f"/c/{conversation_id}")
+    if Conversation.load(conversation_id) is None:
+        return "No such conversation", 404
+    dbmod.db().c_rename_conversation.perform(title[:200], conversation_id)
+    _LOGGER.info(f"Renamed conversation={conversation_id}")
+    return _see_other(f"/c/{conversation_id}")
 
-        if conv.title == DEFAULT_TITLE and not seen_own_user:
-            dbmod.db().c_rename_conversation.perform(user_text.splitlines()[0][:80], conversation_id)
-        transport = getattr(quart.current_app, "http_transport", None)
-        try:
-            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
-        except openrouter.MissingKey as e:
-            await quart.flash(str(e), "danger")
-            return _see_other(f"{back}?at={user_row.id}")
-        except openrouter.OpenRouterError as e:
-            await quart.flash(str(e), "danger")
-            return _see_other(f"{back}?at={user_row.id}")
 
-        dbmod.db().c_insert_message.perform(
-            conversation_id, "assistant", result.text, model_id, dbmod.now_local(),
-            result.prompt_tokens,
-        )
+@APP.post("/do-tweak")
+async def do_tweak():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    if Conversation.load(conversation_id) is None:
+        return "No such conversation", 404
+    tweak = (form.get("tweak") or "").strip()
+    if tweak:
+        APP.tweaks[conversation_id] = tweak
+    else:
+        APP.tweaks.pop(conversation_id, None)
+    _LOGGER.info(f"Tweak conversation={conversation_id} chars={len(tweak)}")
+    return _see_other(f"/c/{conversation_id}")
+
+
+@APP.post("/do-delete-conversation")
+async def do_delete_conversation():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    dbmod.db().q_children.perform(conversation_id)
+    if dbmod.db().q_children.fetchall():
+        await quart.flash("This conversation has a fork. Delete the fork first.", "danger")
+        return _see_other(f"/c/{conversation_id}")
+    dbmod.db().c_delete_conversation.perform(conversation_id)
+    APP.tweaks.pop(conversation_id, None)
+    _LOGGER.info(f"Deleted conversation={conversation_id}")
+    return _see_other("/")
+
+
+@APP.post("/do-send")
+async def do_send():
+    form = await quart.request.form
+    cfg = _cfg()
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    back = f"/c/{conversation_id}"
+    user_text = (form.get("text") or "").strip()
+    if not user_text:
+        await quart.flash("Write a message first.", "danger")
+        return _see_other(back)
+    model_id = (form.get("model") or "").strip()
+    if _model(cfg, model_id) is None:
+        await quart.flash(f"Unknown model: {model_id}", "danger")
+        return _see_other(back)
+
+    # Walk before the insert, or the new row would be sent twice.
+    seen_own_user = False
+    for row in conv.messages():
+        if row.conversation_id == conversation_id and row.role == "user":
+            seen_own_user = True
+            break
+    raw_tail = int(cfg.compaction.raw_messages)
+    messages = conv.completion_messages(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
+    _LOGGER.info(
+        f"Send conversation={conversation_id} model={model_id} history={_history_count(messages)}"
+    )
+    when = dbmod.now_local()
+    dbmod.db().c_insert_message.perform(conversation_id, "user", user_text, None, when, None)
+    user_row = dbmod.db().q_last_id.first_row()
+
+    if conv.title == DEFAULT_TITLE and not seen_own_user:
+        dbmod.db().c_rename_conversation.perform(user_text.splitlines()[0][:80], conversation_id)
+    transport = APP.http_transport
+    try:
+        result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+    except openrouter.MissingKey as e:
+        await quart.flash(str(e), "danger")
+        return _see_other(f"{back}?at={user_row.id}")
+    except openrouter.OpenRouterError as e:
+        await quart.flash(str(e), "danger")
         return _see_other(f"{back}?at={user_row.id}")
 
-    @app.post("/do-extract")
-    async def do_extract():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        name = (form.get("character") or "").strip()
-        if not name:
-            return _render_conversation(conv, notice="Name a character first.")
-        try:
-            system = prompts.load_named(_prompts_dir(), "_extract.md")
-        except prompts.OperatorPromptError as e:
-            return _render_conversation(conv, notice=str(e))
-        rows = deque()
-        for row in conv.messages():
-            rows.appendleft(row)
-        material = _extraction_material(name, conv.prompt_text, rows)
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": material},
-        ]
-        cfg = _cfg()
-        transport = getattr(quart.current_app, "http_transport", None)
-        _LOGGER.info(f"Extract conversation={conversation_id} character={name}")
-        try:
-            result = await openrouter.complete(
-                cfg, str(cfg.extraction_model).strip(), messages, transport=transport,
+    dbmod.db().c_insert_message.perform(
+        conversation_id, "assistant", result.text, model_id, dbmod.now_local(),
+        result.prompt_tokens,
+    )
+    return _see_other(f"{back}?at={user_row.id}")
+
+
+@APP.post("/do-extract")
+async def do_extract():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    name = (form.get("character") or "").strip()
+    if not name:
+        return _render_conversation(conv, notice="Name a character first.")
+    try:
+        system = prompts.load_named(_prompts_dir(), "_extract.md")
+    except prompts.OperatorPromptError as e:
+        return _render_conversation(conv, notice=str(e))
+    rows = deque()
+    for row in conv.messages():
+        rows.appendleft(row)
+    material = _extraction_material(name, conv.prompt_text, rows)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": material},
+    ]
+    cfg = _cfg()
+    transport = APP.http_transport
+    _LOGGER.info(f"Extract conversation={conversation_id} character={name}")
+    try:
+        result = await openrouter.complete(
+            cfg, str(cfg.extraction_model).strip(), messages, transport=transport,
+        )
+    except openrouter.MissingKey as e:
+        return _render_conversation(conv, notice=str(e))
+    except openrouter.OpenRouterError as e:
+        return _render_conversation(conv, notice=str(e))
+    return _render_conversation(conv, extraction=Box(name=name, text=result.text))
+
+
+@APP.post("/do-fork-prompt")
+async def do_fork_prompt():
+    form = await quart.request.form
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    back = f"/c/{conversation_id}"
+    name = (form.get("prompt_name") or "").strip()
+    prompt = _find_prompt(name)
+    if prompt is None:
+        await quart.flash(f"Unknown system prompt: {name}", "danger")
+        return _see_other(back)
+    cut = conv.last_id()
+    child = conv.fork(f"{conv.title} · {prompt.title}", prompt.title, prompt.text, cut)
+    _copy_tweak(conversation_id, child.id)
+    _LOGGER.info(f"Fork conversation={conversation_id} child={child.id} cut={cut} prompt={name}")
+    return _see_other(f"/c/{child.id}")
+
+
+@APP.post("/do-regenerate")
+async def do_regenerate():
+    form = await quart.request.form
+    cfg = _cfg()
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    back = f"/c/{conversation_id}"
+    message_id = int(form.get("message_id") or 0)
+    model_id = (form.get("model") or "").strip()
+    if _model(cfg, model_id) is None:
+        await quart.flash(f"Unknown model: {model_id}", "danger")
+        return _see_other(back)
+
+    user_row = conv.before_reply(message_id)
+    if user_row is None:
+        await quart.flash("That reply is not in this conversation.", "danger")
+        return _see_other(back)
+    raw_tail = int(cfg.compaction.raw_messages)
+    messages = conv.completion_messages(
+        user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
+        tweak=_tweak(conversation_id),
+    )
+    title = f"{conv.title} · regen"[:200]
+
+    # The new conversation and its reply commit together. A failed call
+    # rolls the conversation back, so no empty fork is left behind.
+    _LOGGER.info(
+        f"Regenerate conversation={conversation_id} message={message_id} "
+        f"cut={user_row.id} model={model_id} history={_history_count(messages)}"
+    )
+    try:
+        with dbmod.transaction():
+            child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
+            transport = APP.http_transport
+            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+            dbmod.db().c_insert_message.perform(
+                child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                result.prompt_tokens,
             )
-        except openrouter.MissingKey as e:
-            return _render_conversation(conv, notice=str(e))
-        except openrouter.OpenRouterError as e:
-            return _render_conversation(conv, notice=str(e))
-        return _render_conversation(conv, extraction=Box(name=name, text=result.text))
+    except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+        await quart.flash(str(e), "danger")
+        return _see_other(back)
+    _copy_tweak(conversation_id, child.id)
+    _LOGGER.info(f"Regenerate committed child={child.id}")
+    return _see_other(f"/c/{child.id}?at={user_row.id}")
 
-    @app.post("/do-fork-prompt")
-    async def do_fork_prompt():
-        form = await quart.request.form
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        back = f"/c/{conversation_id}"
-        name = (form.get("prompt_name") or "").strip()
-        prompt = _find_prompt(name)
+
+@APP.post("/do-edit")
+async def do_edit():
+    form = await quart.request.form
+    cfg = _cfg()
+    conversation_id = int(form.get("conversation_id") or 0)
+    conv = Conversation.load(conversation_id)
+    if conv is None:
+        return "No such conversation", 404
+    back = f"/c/{conversation_id}"
+    message_id = int(form.get("message_id") or 0)
+    text = (form.get("text") or "").strip()
+    if not text:
+        await quart.flash("Write a message first.", "danger")
+        return _see_other(back)
+    model_id = (form.get("model") or "").strip()
+    if _model(cfg, model_id) is None:
+        await quart.flash(f"Unknown model: {model_id}", "danger")
+        return _see_other(back)
+    choice = (form.get("prompt_name") or "prior").strip()
+    if choice == "prior":
+        prompt_name = conv.prompt_name
+        prompt_text = conv.prompt_text
+    else:
+        prompt = _find_prompt(choice)
         if prompt is None:
-            await quart.flash(f"Unknown system prompt: {name}", "danger")
+            await quart.flash(f"Unknown system prompt: {choice}", "danger")
             return _see_other(back)
-        cut = conv.last_id()
-        child = conv.fork(f"{conv.title} · {prompt.title}", prompt.title, prompt.text, cut)
-        _copy_tweak(conversation_id, child.id)
-        _LOGGER.info(f"Fork conversation={conversation_id} child={child.id} cut={cut} prompt={name}")
-        return _see_other(f"/c/{child.id}")
+        prompt_name = prompt.title
+        prompt_text = prompt.text
+    try:
+        cut = conv.cut_before(message_id)
+    except ValueError:
+        await quart.flash("That message is not in this conversation.", "danger")
+        return _see_other(back)
 
-    @app.post("/do-regenerate")
-    async def do_regenerate():
-        form = await quart.request.form
-        cfg = _cfg()
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        back = f"/c/{conversation_id}"
-        message_id = int(form.get("message_id") or 0)
-        model_id = (form.get("model") or "").strip()
-        if _model(cfg, model_id) is None:
-            await quart.flash(f"Unknown model: {model_id}", "danger")
-            return _see_other(back)
+    raw_tail = int(cfg.compaction.raw_messages)
+    messages = conv.completion_messages(
+        text, omit_from=message_id, raw_tail=raw_tail, tweak=_tweak(conversation_id),
+    )
+    # The child may snapshot a different prompt than the parent.
+    messages[0]["content"] = prompt_text
+    title = f"{conv.title} · edit"[:200]
 
-        user_row = conv.before_reply(message_id)
-        if user_row is None:
-            await quart.flash("That reply is not in this conversation.", "danger")
-            return _see_other(back)
-        raw_tail = int(cfg.compaction.raw_messages)
-        messages = conv.completion_messages(
-            user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
-            tweak=_tweak(conversation_id),
-        )
-        title = f"{conv.title} · regen"[:200]
-
-        # The new conversation and its reply commit together. A failed call
-        # rolls the conversation back, so no empty fork is left behind.
-        _LOGGER.info(
-            f"Regenerate conversation={conversation_id} message={message_id} "
-            f"cut={user_row.id} model={model_id} history={_history_count(messages)}"
-        )
-        try:
-            with dbmod.transaction():
-                child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
-                transport = getattr(quart.current_app, "http_transport", None)
-                result = await openrouter.complete(cfg, model_id, messages, transport=transport)
-                dbmod.db().c_insert_message.perform(
-                    child.id, "assistant", result.text, model_id, dbmod.now_local(),
-                    result.prompt_tokens,
-                )
-        except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
-            await quart.flash(str(e), "danger")
-            return _see_other(back)
-        _copy_tweak(conversation_id, child.id)
-        _LOGGER.info(f"Regenerate committed child={child.id}")
-        return _see_other(f"/c/{child.id}?at={user_row.id}")
-
-    @app.post("/do-edit")
-    async def do_edit():
-        form = await quart.request.form
-        cfg = _cfg()
-        conversation_id = int(form.get("conversation_id") or 0)
-        conv = Conversation.load(conversation_id)
-        if conv is None:
-            return "No such conversation", 404
-        back = f"/c/{conversation_id}"
-        message_id = int(form.get("message_id") or 0)
-        text = (form.get("text") or "").strip()
-        if not text:
-            await quart.flash("Write a message first.", "danger")
-            return _see_other(back)
-        model_id = (form.get("model") or "").strip()
-        if _model(cfg, model_id) is None:
-            await quart.flash(f"Unknown model: {model_id}", "danger")
-            return _see_other(back)
-        choice = (form.get("prompt_name") or "prior").strip()
-        if choice == "prior":
-            prompt_name = conv.prompt_name
-            prompt_text = conv.prompt_text
-        else:
-            prompt = _find_prompt(choice)
-            if prompt is None:
-                await quart.flash(f"Unknown system prompt: {choice}", "danger")
-                return _see_other(back)
-            prompt_name = prompt.title
-            prompt_text = prompt.text
-        try:
-            cut = conv.cut_before(message_id)
-        except ValueError:
-            await quart.flash("That message is not in this conversation.", "danger")
-            return _see_other(back)
-
-        raw_tail = int(cfg.compaction.raw_messages)
-        messages = conv.completion_messages(
-            text, omit_from=message_id, raw_tail=raw_tail, tweak=_tweak(conversation_id),
-        )
-        # The child may snapshot a different prompt than the parent.
-        messages[0]["content"] = prompt_text
-        title = f"{conv.title} · edit"[:200]
-
-        _LOGGER.info(
-            f"Edit conversation={conversation_id} message={message_id} "
-            f"cut={cut} model={model_id} prompt={choice} history={_history_count(messages)}"
-        )
-        try:
-            with dbmod.transaction():
-                child = conv.fork(title, prompt_name, prompt_text, cut)
-                dbmod.db().c_insert_message.perform(
-                    child.id, "user", text, None, dbmod.now_local(), None,
-                )
-                edited_id = dbmod.db().q_last_id.first_row().id
-                transport = getattr(quart.current_app, "http_transport", None)
-                result = await openrouter.complete(cfg, model_id, messages, transport=transport)
-                dbmod.db().c_insert_message.perform(
-                    child.id, "assistant", result.text, model_id, dbmod.now_local(),
-                    result.prompt_tokens,
-                )
-        except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
-            await quart.flash(str(e), "danger")
-            return _see_other(back)
-        _copy_tweak(conversation_id, child.id)
-        _LOGGER.info(f"Edit committed child={child.id}")
-        return _see_other(f"/c/{child.id}?at={edited_id}")
+    _LOGGER.info(
+        f"Edit conversation={conversation_id} message={message_id} "
+        f"cut={cut} model={model_id} prompt={choice} history={_history_count(messages)}"
+    )
+    try:
+        with dbmod.transaction():
+            child = conv.fork(title, prompt_name, prompt_text, cut)
+            dbmod.db().c_insert_message.perform(
+                child.id, "user", text, None, dbmod.now_local(), None,
+            )
+            edited_id = dbmod.db().q_last_id.first_row().id
+            transport = APP.http_transport
+            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+            dbmod.db().c_insert_message.perform(
+                child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                result.prompt_tokens,
+            )
+    except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+        await quart.flash(str(e), "danger")
+        return _see_other(back)
+    _copy_tweak(conversation_id, child.id)
+    _LOGGER.info(f"Edit committed child={child.id}")
+    return _see_other(f"/c/{child.id}?at={edited_id}")
