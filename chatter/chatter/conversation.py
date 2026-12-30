@@ -201,41 +201,23 @@ class Conversation:
             for row in cursor:
                 yield row
 
-    def walk(self, raw_tail, omit_from=None):
-        """Yield Box(row, in_tail, l1, l2) for this conversation, newest first.
-
-        Two callers. Send walks the whole conversation, with omit_from
-        None. Regenerate and edit rebuild the request as it stood before
-        an earlier user message: they pass that message's id as omit_from,
-        and the walk drops that row and every newer row before it starts
-        counting the tail. Both found that id in this conversation a
-        moment earlier, so a walk that never meets it raises ValueError
-        rather than quietly sending everything.
+    def walk(self):
+        """Yield Box(row, l1, l2) for this conversation, newest first.
 
         l1 and l2 are the compactions anchored on this row that this
-        conversation applies, or None. An anchor inside the raw tail is
-        dropped, so the tail always goes as written. Consumers decide what
-        a compaction replaces: the walk only names it.
+        conversation applies, or None. Every row and every anchor is
+        reported. The consumer decides which rows go as written, where
+        the raw tail ends, and what a compaction replaces: the walk only
+        names what is there.
         """
         applicable = self._applicable()
-        seen = omit_from is None
-        counted = 0
         for row in self.messages():
-            if not seen:
-                if row.id == omit_from:
-                    seen = True
-                continue
-            in_tail = counted < raw_tail
-            counted += 1
-            anchored = None if in_tail else applicable.get(row.id)
+            anchored = applicable.get(row.id)
             yield Box(
                 row=row,
-                in_tail=in_tail,
                 l1=anchored and anchored.l1,
                 l2=anchored and anchored.l2,
             )
-        if not seen:
-            raise ValueError(f"message {omit_from} is not in this conversation")
 
     def last_id(self):
         """The latest message in this log, or None when it is empty."""
@@ -306,9 +288,14 @@ class Conversation:
     def completion_messages(self, user_text, *, omit_from=None, raw_tail=30, tweak=None):
         """The chat-completions list for one turn.
 
-        The system message is this conversation's stored prompt. omit_from
-        drops that row and every newer row, then the tail is counted on what
-        remains. The last raw_tail stored messages go as written. Older
+        The system message is this conversation's stored prompt. Send
+        leaves omit_from None. Regenerate and edit rebuild the request as
+        it stood before an earlier user message: they pass that message's
+        id, and that row and every newer row are dropped before the tail
+        is counted. Both found the id in this conversation a moment
+        earlier, so never meeting it raises ValueError rather than quietly
+        sending everything. The last raw_tail messages go as written,
+        anchors among them ignored. Older
         than that, the walk is newest first: an L2 anchor sends its body
         and nothing else back to its first_id; an L1 anchor sends its body
         in place of the assistant replies back to its first_id, and the
@@ -323,8 +310,17 @@ class Conversation:
         history = deque()
         skip_to = None
         skip_users = False
-        for step in self.walk(raw_tail, omit_from):
+        seen = omit_from is None
+        counted = 0
+        for step in self.walk():
             row = step.row
+            if not seen:
+                seen = row.id == omit_from
+                continue
+            counted += 1
+            if counted <= raw_tail:
+                history.appendleft({"role": row.role, "content": row.content})
+                continue
             if skip_to is not None and row.id >= skip_to:
                 if skip_users or row.role == "assistant":
                     continue
@@ -339,6 +335,8 @@ class Conversation:
                 skip_to, skip_users = step.l1.first_id, False
             else:
                 history.appendleft({"role": row.role, "content": row.content})
+        if not seen:
+            raise ValueError(f"message {omit_from} is not in this conversation")
         messages = [{"role": "system", "content": self.prompt_text}]
         messages.extend(history)
         tweak = (tweak or "").strip()
