@@ -1,5 +1,7 @@
 config.yaml
 *.db
+# Backups taken before a migration, such as chats.db.BAK.
+chats.db.*
 __pycache__/
 .venv/
 
