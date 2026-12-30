@@ -436,7 +436,7 @@ def l2_note(report):
     )
     if report.l2_available_chars == 0:
         return sentence + " No full L2 group is left to estimate."
-    projected = round(report.l2_available_chars * report.l2_chars / report.l2_omitted_chars)
+    projected = round(report.l2_available_chars * report.l2_chars / report.covered_chars)
     return (
         sentence
         + f" At that ratio, the {commas(report.l2_available_chars)} characters still available"

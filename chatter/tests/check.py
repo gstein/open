@@ -1301,6 +1301,12 @@ def test_l2_gather():
         assert folded.l2_groups_remaining == 1
         assert folded.l2_spans[0].anchor_id == reply[1]
         assert folded.l2_spans[0].in_tail is False
+        assert folded.l2_available_chars == 8
+        assert compact_page.l2_note(folded) == (
+            "Stored L2 objects are 50.0% of the user lines and records they replaced "
+            "(4 of 8 characters). At that ratio, the 8 characters still available "
+            "would become about 4 characters."
+        )
 
         _compaction(2, ids[4], reply[3], "SPAN2", prior_id=span_id)
         assert conv.completion_messages("next", raw_tail=0) == [
