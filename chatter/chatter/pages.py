@@ -152,8 +152,8 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     """Hover text when compaction is warranted, else None.
 
     The selected chat model has a working_tokens limit, the latest
-    reply's prompt count has reached it, and a full L1 or L2 range is
-    waiting outside the raw tail. The text names both numbers.
+    reply's prompt count has reached it, and an L1 or L2 range is ready
+    outside the raw tail. The text names both numbers.
     """
     model = find_model(cfg, model_id)
     if model is None or prompt_tokens is None:
@@ -161,9 +161,9 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     limit = model.get("working_tokens")
     if not limit or int(prompt_tokens) < int(limit):
         return None
-    l1_waiting = APP.compactor.next_l1_range(conv) is not None
-    l2_waiting = APP.compactor.next_l2_range(conv) is not None
-    if not l1_waiting and not l2_waiting:
+    l1_ready = APP.compactor.next_l1_range(conv) is not None
+    l2_ready = APP.compactor.next_l2_range(conv) is not None
+    if not l1_ready and not l2_ready:
         return None
     return (
         f"The last reply used {int(prompt_tokens)} prompt tokens. "

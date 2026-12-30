@@ -285,7 +285,7 @@ class Conversation:
         return messages
 
     def next_l1_range(self, raw_tail, l1_opening_replies, l1_range_replies):
-        """The next unfinished L1 range outside the raw tail, or None.
+        """The next ready L1 range outside the raw tail, or None.
 
         Walk newest first. Past the tail, collect rows until the newest
         row that is done: one anchoring an applicable digest, or one inside
@@ -300,8 +300,8 @@ class Conversation:
         Returns Box(prior_text, prior_id, first_id, anchor_id, folded,
         exchanges, remaining). prior_text is the prior digest's text and
         prior_id its row, both None on the opening. first_id through
-        anchor_id is the compressor's input. remaining counts the full
-        ranges the collected replies hold, this one included.
+        anchor_id is the compaction model's input. remaining counts the
+        ready ranges the collected replies hold, this one included.
         """
         if l1_opening_replies < 1 or l1_range_replies < 1:
             raise ValueError("range sizes must be at least 1")
@@ -318,7 +318,7 @@ class Conversation:
                 prior = step.l1
                 break
             if cover_to is not None and step.row.id >= cover_to:
-                # Under a digest anchored in the tail. Nothing newer is waiting.
+                # Under a digest anchored in the tail. Nothing newer is left to compact.
                 return None
             collected.append(step.row)
         collected.reverse()
@@ -339,13 +339,13 @@ class Conversation:
         )
 
     def next_l2_range(self, raw_tail, l2_range_digests):
-        """The next unfinished L2 range outside the raw tail, or None.
+        """The next ready L2 range outside the raw tail, or None.
 
         Walk newest first. Past the tail, collect rows until the newest
         row anchoring an applicable L2 digest; that digest is the prior.
         Among the rows collected, a row anchoring an applicable L1 digest
         is a digest, a user line goes as written, and a reply folded into
-        a digest is skipped. The range is the oldest l2_range_digests
+        a digest is passed over. The range is the oldest l2_range_digests
         digests collected with the user lines among them. Fewer, and
         nothing is ready. A reply that is neither a digest nor folded
         would sit raw inside the range; the selection rules make that
@@ -359,7 +359,7 @@ class Conversation:
         prior_id its row, both None on the first range. exchanges are the
         user lines and the L1 digests in order; gross_chars is their size,
         which is what would leave the chat request. remaining counts the
-        full ranges the collected digests hold, this one included.
+        ready ranges the collected digests hold, this one included.
         """
         if l2_range_digests < 1:
             raise ValueError("l2 size must be at least 1")
@@ -378,7 +378,7 @@ class Conversation:
                 prior = step.l2
                 break
             if l2_cover is not None and step.row.id >= l2_cover:
-                # Under an L2 anchored in the tail. Nothing newer is waiting.
+                # Under an L2 digest anchored in the tail. Nothing newer is left to compact.
                 return None
             if step.l1 is not None:
                 collected.append(Box(row=step.row, digest=step.l1))

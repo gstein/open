@@ -1,4 +1,4 @@
-"""Compaction: the request to the compressor, the check of its reply, and the run.
+"""Compaction: the request to the compaction model, the check of its reply, and the run.
 
 The Compactor carries the configured sizes, the model alias, the prompts
 directory and the HTTP transport, and runs one L1 or L2 range end to
@@ -95,11 +95,11 @@ class Compactor:
         or Box(reason) with anchor_id when a range was chosen but not
         stored. duration is the model call in seconds. saved_tokens is an
         estimate at four characters per token, negative when the digest is
-        larger than the replies it replaced.
+        larger than the replies it folded.
         """
         l1_range = self.next_l1_range(conv)
         if l1_range is None:
-            return Box(reason="nothing waiting")
+            return Box(reason="no range is ready")
         try:
             system = prompts.load_named(self.prompts_dir, "_compact_L1.md")
         except prompts.OperatorPromptError as e:
@@ -145,7 +145,7 @@ class Compactor:
         """
         l2_range = self.next_l2_range(conv)
         if l2_range is None:
-            return Box(reason="nothing waiting")
+            return Box(reason="no range is ready")
         try:
             system = prompts.load_named(self.prompts_dir, "_compact_L2.md")
         except prompts.OperatorPromptError as e:
@@ -183,9 +183,9 @@ class Compactor:
 
 
 def l1_messages(system_text, l1_range):
-    """The chat-completion messages sent to the compressor LLM for one L1 range.
+    """The chat-completion messages sent to the compaction model for one L1 range.
 
-    The prior digest goes under the key previous_record, omitted on the
+    The prior digest goes under the key previous_record, absent on the
     opening, embedded as an object so this call can read its fields.
     exchanges are the range's rows, in order, role and content only. The
     keys are the prompt's contract and keep their names.
@@ -222,9 +222,9 @@ def accept_l1(text):
 
 
 def l2_messages(system_text, l2_range):
-    """The chat-completion messages sent to the compressor LLM for one L2 range.
+    """The chat-completion messages sent to the compaction model for one L2 range.
 
-    The prior digest goes under the key previous_l2, omitted on the first
+    The prior digest goes under the key previous_l2, absent on the first
     range, embedded as an object. span is the range in order: user lines
     as written, and the L1 digests as objects under the key record. The
     keys are the prompt's contract and keep their names.

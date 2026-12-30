@@ -330,7 +330,7 @@ def test_straddle():
 
 
 def test_l1_ranges():
-    """Null is skipped on the way out. The collector returns one full L1 range."""
+    """A folded reply is passed over on the way out. The collector returns one ready L1 range."""
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
@@ -921,7 +921,7 @@ def test_compaction_report():
         assert report.raw_messages == 5
         assert report.raw_chars == 1 + 2 + 4 + 1 + 2
         assert report.after_l1_chars == report.gathered_chars
-        assert report.eligible == 1
+        assert report.replies_outside == 1
         assert report.state == "ready"
         assert report.next_kind == "opening"
         assert report.l1_remaining == 1
@@ -951,7 +951,7 @@ def test_compaction_report():
         assert done.gathered_messages == 5
         assert done.l1_sent_chars == 2
         assert done.l1_count == 1
-        assert done.replaced_chars == 4
+        assert done.l1_folded_chars == 4
         assert done.l1_chars == 2
         assert done.l1_digests[0].folded == 1
         assert conv.next_l1_range(2, 1, 1) is None
@@ -987,17 +987,17 @@ def test_compaction_report():
         wide_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert wide_report.state == "ready"
         assert wide_report.l1_remaining == 2
-        assert wide_report.full_chars == 2 + 3 + 2 + 4
-        assert wide_report.leftover_replies == 0
+        assert wide_report.ready_chars == 2 + 3 + 2 + 4
+        assert wide_report.short_replies == 0
         assert wide_report.next_anchor_id == ids[1]
         _digest(1, ids[0] - 1, ids[1], "OBJ")
         later_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert later_report.state == "ready"
         assert later_report.next_kind == "continuation"
         assert later_report.l1_count == 1
-        assert later_report.folded == 2
-        assert later_report.eligible == 4
-        assert later_report.replaced_chars == 2 + 3
+        assert later_report.l1_folded == 2
+        assert later_report.replies_outside == 4
+        assert later_report.l1_folded_chars == 2 + 3
         assert later_report.l1_digests[0].folded == 2
         assert later_report.l1_digests[0].anchor_id == ids[1]
         assert later_report.l1_remaining == 1
@@ -1040,7 +1040,7 @@ def _measured_log(replies_outside, prompt_tokens):
 
 
 async def test_compaction_button():
-    """The header button appears only when a range is waiting at the window."""
+    """The header button appears only when a range is ready at the window."""
     with tempfile.TemporaryDirectory() as tmp:
         prompts_dir = Path(tmp) / "prompts"
         prompts_dir.mkdir()
@@ -1083,7 +1083,7 @@ async def test_compaction_button():
             assert "The last reply is at the working window." in board_html
             assert "GPT-4o mini" in board_html
             assert "~x-ai/grok-latest" in board_html
-            assert "1 full L1 range can run." in board_html
+            assert "1 L1 range is ready." in board_html
             missing = await client.get("/c/999/compact")
             assert missing.status_code == 404
 
@@ -1100,7 +1100,7 @@ async def test_compaction_button():
             short_board = await client.get(f"/c/{short.id}/compact")
             short_html = await short_board.get_data(as_text=True)
             assert 'id="compact-start"' not in short_html
-            assert "No full range is ready, so this page has nothing to run." in short_html
+            assert "No range is ready, so this page has nothing to run." in short_html
 
             done, reply_ids = _measured_log(10, 40)
             _digest(1, reply_ids[0] - 1, reply_ids[-1], "OBJECT")
@@ -1134,7 +1134,7 @@ async def test_do_compact():
         prompts_dir.mkdir()
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
         (prompts_dir / "_compact_L1.md").write_text(
-            "---\ntitle: Compress\n---\n\nYou compact one block.\n"
+            "---\ntitle: Compact L1\n---\n\nYou compact one block.\n"
         )
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
         app.cfg.compaction.raw_tail = 0
@@ -1149,7 +1149,7 @@ async def test_do_compact():
             _insert(short.id, "assistant", "a1", "m", 7)
             waiting = await client.post("/do-compact", form={"conversation_id": short.id})
             assert waiting.status_code == 200
-            assert await waiting.get_json() == {"reason": "nothing waiting"}
+            assert await waiting.get_json() == {"reason": "no range is ready"}
             assert seen == []
 
             conv = Conversation.create("Chat", "Helpful", "Be helpful.")
@@ -1314,9 +1314,8 @@ def test_l2_gather():
         folded = compact_page.compaction_report(conv, 0, 1, 1, 2)
         assert folded.l2_sent == 1
         assert folded.l2_sent_chars == 4
-        assert folded.l2_saved_chars == 4
-        assert folded.covered_messages == 4
-        assert folded.covered_chars == 8
+        assert folded.l2_folded == 4
+        assert folded.l2_folded_chars == 8
         assert folded.before_user_lines == 2
         assert folded.l1_sent == 2
         assert folded.gathered_messages == 6
@@ -1331,11 +1330,11 @@ def test_l2_gather():
         assert folded.l2_digests[0].anchor_id == reply[1]
         assert folded.l2_digests[0].in_tail is False
         assert folded.l2_digests[0].raw_chars == 8
-        assert folded.l2_digests[0].omitted_chars == 8
+        assert folded.l2_digests[0].folded_chars == 8
         assert folded.l2_digests[0].text_chars == 4
         assert folded.l2_available_chars == 8
         assert compact_page.l2_note(folded) == (
-            "Stored L2 digests are 50.0% of the user lines and L1 digests they replaced "
+            "Stored L2 digests are 50.0% of the user lines and L1 digests they folded "
             "(4 of 8 characters). At that ratio, the 8 characters still available "
             "would become about 4 characters."
         )
@@ -1419,7 +1418,7 @@ async def test_do_l2():
         prompts_dir.mkdir()
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
         prompt = prompts_dir / "_compact_L2.md"
-        prompt.write_text("---\ntitle: L2 compress\n---\n\nYou compact one span.\n")
+        prompt.write_text("---\ntitle: Compact L2\n---\n\nYou compact one range.\n")
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
         app.cfg.compaction.raw_tail = 0
         app.cfg.compaction.l2_range_digests = 2
@@ -1434,7 +1433,7 @@ async def test_do_l2():
             _digest(1, short_user, only, _l1())
             waiting = await client.post("/do-l2-compact", form={"conversation_id": short.id})
             assert waiting.status_code == 200
-            assert await waiting.get_json() == {"reason": "nothing waiting"}
+            assert await waiting.get_json() == {"reason": "no range is ready"}
             assert seen == []
 
             conv = Conversation.create("Chat", "Helpful", "Be helpful.")
@@ -1461,11 +1460,11 @@ async def test_do_l2():
             board_html = await board.get_data(as_text=True)
             assert 'id="l2-start"' in board_html
             assert "Compact one L2 range" in board_html
-            assert "No full range is ready, so this page has nothing to run." not in board_html
+            assert "No range is ready, so this page has nothing to run." not in board_html
             assert "Saved at this step" in board_html
             assert "Raw, every message as written" in board_html
             assert "Will send." in board_html
-            assert "Covered by an L2, omitted" in board_html
+            assert "Folded into L2 digests, not sent" in board_html
             app.cfg.models[0].working_tokens = 7
 
             first_text = "  " + _l2() + "\n"
@@ -1485,7 +1484,7 @@ async def test_do_l2():
             assert request["model"] == "~x-ai/grok-latest"
             assert request["response_format"] == {"type": "json_object"}
             assert request["messages"][0] == {
-                "role": "system", "content": "You compact one span.",
+                "role": "system", "content": "You compact one range.",
             }
             user_body = json.loads(request["messages"][1]["content"])
             assert "previous_l2" not in user_body
@@ -1708,7 +1707,7 @@ async def test_tweak():
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
         (prompts_dir / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
         (prompts_dir / "_extract.md").write_text("---\ntitle: Extract\n---\n\nExtract only the named person.\n")
-        (prompts_dir / "_compact_L1.md").write_text("---\ntitle: Compress\n---\n\nCompact.\n")
+        (prompts_dir / "_compact_L1.md").write_text("---\ntitle: Compact L1\n---\n\nCompact.\n")
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(capture.handler), prompts_dir)
         async with app.test_client() as client:
             created = await client.post("/do-create-conversation", form={
@@ -1784,8 +1783,8 @@ def test_compaction_tables():
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
         ids = [_insert(conv.id, "user" if i % 2 == 0 else "assistant", f"m{i}") for i in range(6)]
 
-        db.c_insert_prompt_text.perform("_compact_L1.md", "abc", "Compress.")
-        db.c_insert_prompt_text.perform("_compact_L1.md", "abc", "Compress.")
+        db.c_insert_prompt_text.perform("_compact_L1.md", "abc", "Compact.")
+        db.c_insert_prompt_text.perform("_compact_L1.md", "abc", "Compact.")
         prompt_id = db.q_prompt_text_id.first_row("_compact_L1.md", "abc").id
         assert db.conn.execute("SELECT count(*) AS n FROM prompt_texts").fetchone().n == 1
 
