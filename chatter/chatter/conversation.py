@@ -107,7 +107,7 @@ class Conversation:
         return cls(row)
 
     @classmethod
-    def create(cls, title, prompt_name, prompt_text, parent_id=None, cut=None):
+    def create(cls, title, prompt_name, prompt_text, parent_id=None, cut=None, tweak=None):
         """Insert a conversation. The statement returns the new id."""
         row = dbmod.db().c_insert_conversation.first_row(
             title[:200],
@@ -116,6 +116,7 @@ class Conversation:
             dbmod.now_local(),
             parent_id,
             cut,
+            tweak,
         )
         return cls.load(row.id)
 
@@ -411,6 +412,17 @@ class Conversation:
             remaining=len(digests) // l2_range_digests,
         )
 
+    def kept_tweak(self, prompt_text):
+        """The tweak a fork onto prompt_text carries.
+
+        This conversation's tweak when the prompt text stays the same,
+        else None: a fork onto a new prompt is taken to have folded the
+        tweak into it.
+        """
+        return self.tweak if prompt_text == self.prompt_text else None
+
     def fork(self, title, prompt_name, prompt_text, cut):
         """A child conversation. Messages stay where they were written."""
-        return Conversation.create(title, prompt_name, prompt_text, self.id, cut)
+        return Conversation.create(
+            title, prompt_name, prompt_text, self.id, cut, self.kept_tweak(prompt_text),
+        )

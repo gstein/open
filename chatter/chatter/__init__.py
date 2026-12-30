@@ -19,7 +19,7 @@ def configure(cfg, prompts_dir=None, transport=None):
     prompts_dir, when given, replaces the prompts/ directory next to the
     package; tests point it at a temporary one. transport is an httpx
     transport for tests, or None for the network. Calling this again
-    resets the running-compaction guard and the prompt tweaks.
+    resets the running-compaction guard.
     """
     from chatter import compact
     from chatter import prompts
@@ -30,4 +30,3 @@ def configure(cfg, prompts_dir=None, transport=None):
     APP.http_transport = transport
     APP.compactor = compact.Compactor(cfg, prompts_dir or prompts.PROMPTS_DIR, transport)
     APP.compacting = set()
-    APP.tweaks = {}

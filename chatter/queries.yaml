@@ -3,10 +3,11 @@
 chatter:
   c_insert_conversation: |
     INSERT INTO conversations
-      (title, prompt_name, prompt_text, created_at, parent_id, fork_message_id)
-    VALUES (?, ?, ?, ?, ?, ?)
+      (title, prompt_name, prompt_text, created_at, parent_id, fork_message_id, tweak)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     RETURNING id
   c_rename_conversation: UPDATE conversations SET title = ? WHERE id = ?
+  c_set_tweak: UPDATE conversations SET tweak = ? WHERE id = ?
   c_delete_conversation: DELETE FROM conversations WHERE id = ?
   q_conversation: SELECT * FROM conversations WHERE id = ?
   q_children: SELECT id FROM conversations WHERE parent_id = ?

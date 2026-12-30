@@ -5,6 +5,10 @@
    prompt_text is a copy of the chosen prompt file, taken when the
    conversation is created. Later edits to that file do not change it.
    That text is the system message on every turn of this conversation.
+   tweak is a second system line sent after it, editable at any time,
+   null when there is none. A fork keeps the tweak when it keeps the
+   prompt text; a fork onto a new prompt starts with none, on the
+   presumption that the tweak was folded into the new prompt.
 
    A fork is another row. parent_id is the conversation it was cut from.
    fork_message_id is the last message included from that parent chain.
@@ -49,7 +53,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     prompt_text TEXT NOT NULL,
     created_at TEXT NOT NULL,
     parent_id INTEGER REFERENCES conversations(id),
-    fork_message_id INTEGER
+    fork_message_id INTEGER,
+    tweak TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (

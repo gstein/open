@@ -194,7 +194,7 @@ def _render_conversation(conv, *, extraction=None, notice=None):
                 shown = messages[i:]
                 break
     compact_reason = _compaction_reason(conv, cfg, selected, latest_tokens)
-    tweak = _tweak(conv.id) or ""
+    tweak = conv.tweak or ""
     page = page_data(
         title=conv.title,
         conv=conv,
@@ -212,18 +212,6 @@ def _render_conversation(conv, *, extraction=None, notice=None):
         tweak_title=tweak or "No tweak.",
     )
     return render_template("conversation.ezt", page)
-
-
-def _tweak(conversation_id):
-    """The in-memory prompt tweak for this conversation, or None."""
-    return APP.tweaks.get(conversation_id) or None
-
-
-def _copy_tweak(parent_id, child_id):
-    """A fork keeps the parent's tweak. A restart still drops both."""
-    tweak = APP.tweaks.get(parent_id)
-    if tweak:
-        APP.tweaks[child_id] = tweak
 
 
 def _history_count(messages):
@@ -285,10 +273,7 @@ async def do_tweak():
     if Conversation.load(conversation_id) is None:
         return "No such conversation", 404
     tweak = (form.get("tweak") or "").strip()
-    if tweak:
-        APP.tweaks[conversation_id] = tweak
-    else:
-        APP.tweaks.pop(conversation_id, None)
+    dbmod.db().c_set_tweak.perform(tweak or None, conversation_id)
     _LOGGER.info(f"Tweak conversation={conversation_id} chars={len(tweak)}")
     return _see_other(f"/c/{conversation_id}")
 
@@ -302,7 +287,6 @@ async def do_delete_conversation():
         await quart.flash("This conversation has a fork. Delete the fork first.", "danger")
         return _see_other(f"/c/{conversation_id}")
     dbmod.db().c_delete_conversation.perform(conversation_id)
-    APP.tweaks.pop(conversation_id, None)
     _LOGGER.info(f"Deleted conversation={conversation_id}")
     return _see_other("/")
 
@@ -332,7 +316,7 @@ async def do_send():
             seen_own_user = True
             break
     raw_tail = APP.compactor.raw_tail
-    messages = conv.gather(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
+    messages = conv.gather(user_text, raw_tail=raw_tail, tweak=conv.tweak)
     _LOGGER.info(
         f"Send conversation={conversation_id} model={model_id} history={_history_count(messages)}"
     )
@@ -410,7 +394,6 @@ async def do_fork_prompt():
         return _see_other(back)
     cut = conv.last_id()
     child = conv.fork(f"{conv.title} · {prompt.title}", prompt.title, prompt.text, cut)
-    _copy_tweak(conversation_id, child.id)
     _LOGGER.info(f"Fork conversation={conversation_id} child={child.id} cut={cut} prompt={name}")
     return _see_other(f"/c/{child.id}")
 
@@ -436,8 +419,7 @@ async def do_regenerate():
         return _see_other(back)
     raw_tail = APP.compactor.raw_tail
     messages = conv.gather(
-        user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
-        tweak=_tweak(conversation_id),
+        user_row.content, omit_from=user_row.id, raw_tail=raw_tail, tweak=conv.tweak,
     )
     title = f"{conv.title} · regen"[:200]
 
@@ -459,7 +441,6 @@ async def do_regenerate():
     except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
         await quart.flash(str(e), "danger")
         return _see_other(back)
-    _copy_tweak(conversation_id, child.id)
     _LOGGER.info(f"Regenerate committed child={child.id}")
     return _see_other(f"/c/{child.id}?at={user_row.id}")
 
@@ -500,10 +481,11 @@ async def do_edit():
         return _see_other(back)
 
     raw_tail = APP.compactor.raw_tail
+    # The child may snapshot a different prompt than the parent, and then
+    # it starts without the tweak; this first request matches.
     messages = conv.gather(
-        text, omit_from=message_id, raw_tail=raw_tail, tweak=_tweak(conversation_id),
+        text, omit_from=message_id, raw_tail=raw_tail, tweak=conv.kept_tweak(prompt_text),
     )
-    # The child may snapshot a different prompt than the parent.
     messages[0]["content"] = prompt_text
     title = f"{conv.title} · edit"[:200]
 
@@ -527,6 +509,5 @@ async def do_edit():
     except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
         await quart.flash(str(e), "danger")
         return _see_other(back)
-    _copy_tweak(conversation_id, child.id)
     _LOGGER.info(f"Edit committed child={child.id}")
     return _see_other(f"/c/{child.id}?at={edited_id}")

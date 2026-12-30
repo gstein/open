@@ -1764,7 +1764,7 @@ async def test_tweak():
                 "tweak": "  Stop the tic.  ",
             })
             assert saved.status_code == 303
-            assert app.tweaks[1] == "Stop the tic."
+            assert dbmod.db().q_conversation.first_row(1).tweak == "Stop the tic."
             page = await (await client.get("/c/1")).get_data(as_text=True)
             assert 'title="Stop the tic."' in page
             assert "link-body" in page
@@ -1797,18 +1797,52 @@ async def test_tweak():
             })
             assert forked.status_code == 303
             assert forked.headers["Location"] == "/c/2"
-            assert app.tweaks[2] == "Stop the tic."
+            # A new prompt is taken to have folded the tweak in.
+            assert dbmod.db().q_conversation.first_row(2).tweak is None
             child = await (await client.get("/c/2")).get_data(as_text=True)
-            assert 'title="Stop the tic."' in child
+            assert 'title="No tweak."' in child
             assert "Be brief." in child
+
+            # An edit that keeps the prompt keeps the tweak, in the row and
+            # in the request for the edited turn.
+            kept = await client.post("/do-edit", form={
+                "conversation_id": "1",
+                "message_id": "1",
+                "text": "hello again",
+                "model": "openai/gpt-4o-mini",
+                "prompt_name": "prior",
+            })
+            assert kept.status_code == 303
+            assert kept.headers["Location"].startswith("/c/3?at=")
+            assert dbmod.db().q_conversation.first_row(3).tweak == "Stop the tic."
+            assert capture.body["messages"] == [
+                {"role": "system", "content": "Be helpful."},
+                {"role": "system", "content": "Stop the tic."},
+                {"role": "user", "content": "hello again"},
+            ]
+
+            # An edit onto a new prompt drops it from both.
+            dropped = await client.post("/do-edit", form={
+                "conversation_id": "1",
+                "message_id": "1",
+                "text": "hello anew",
+                "model": "openai/gpt-4o-mini",
+                "prompt_name": "terse",
+            })
+            assert dropped.status_code == 303
+            assert dbmod.db().q_conversation.first_row(4).tweak is None
+            assert capture.body["messages"] == [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "hello anew"},
+            ]
 
             cleared = await client.post("/do-tweak", form={
                 "conversation_id": "1",
                 "tweak": "   ",
             })
             assert cleared.status_code == 303
-            assert 1 not in app.tweaks
-            assert app.tweaks[2] == "Stop the tic."
+            assert dbmod.db().q_conversation.first_row(1).tweak is None
+            assert dbmod.db().q_conversation.first_row(3).tweak == "Stop the tic."
             parent = await (await client.get("/c/1")).get_data(as_text=True)
             assert 'title="No tweak."' in parent
 

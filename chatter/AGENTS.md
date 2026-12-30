@@ -36,6 +36,7 @@ code disagrees with this list, the list is right and the code is behind.
 | **reply** | An assistant message. |
 | **user line** | A user message. |
 | **conversation**, **fork**, **cut** | A fork is a conversation cut from another at a message. Messages stay on the conversation that wrote them. |
+| **tweak** | A second system line, per conversation, sent after the locked prompt and editable at any time. Stored on the conversation row. A fork keeps it only when it keeps the prompt text. |
 
 Words that are gone and must not come back: compress, compressor,
 record, object, body, clump, span, group, prefix, previous, covered,
