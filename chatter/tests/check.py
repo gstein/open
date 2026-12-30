@@ -48,11 +48,11 @@ def cfg():
         ),
         extraction_model="openai/gpt-4o-mini",
         compaction=dict(
-            raw_messages=30,
-            opening_assistants=10,
-            clump_assistants=5,
+            raw_tail=30,
+            l1_opening_replies=10,
+            l1_range_replies=5,
             model="~x-ai/grok-latest",
-            l2_records=10,
+            l2_range_digests=10,
         ),
         models=[
             dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
@@ -64,13 +64,13 @@ def cfg():
 def test_validate():
     pages.validate_cfg(cfg())
     bad = cfg()
-    bad.compaction.l2_records = 0
+    bad.compaction.l2_range_digests = 0
     try:
         pages.validate_cfg(bad)
     except SystemExit as e:
-        assert "l2_records" in str(e)
+        assert "l2_range_digests" in str(e)
     else:
-        raise AssertionError("l2_records below 1 should fail")
+        raise AssertionError("l2_range_digests below 1 should fail")
 
 
 def test_load_prompts():
@@ -145,7 +145,7 @@ def test_collectors():
         shown = list(conv.display_messages())
         assert [row.content for row in shown] == ["u1", "a1", "u2", "a2", "u3", "a3"]
 
-        sent = conv.completion_messages("u4", raw_tail=2)
+        sent = conv.gather("u4", raw_tail=2)
         assert sent == [
             {"role": "system", "content": "Be helpful."},
             {"role": "user", "content": "u1"},
@@ -156,13 +156,13 @@ def test_collectors():
             {"role": "assistant", "content": "a3"},
             {"role": "user", "content": "u4"},
         ]
-        tweaked = conv.completion_messages("u4", raw_tail=2, tweak="Stop the tic.")
+        tweaked = conv.gather("u4", raw_tail=2, tweak="Stop the tic.")
         assert tweaked[-2] == {"role": "system", "content": "Stop the tic."}
         assert tweaked[-1] == {"role": "user", "content": "u4"}
         assert tweaked[0]["content"] == "Be helpful."
-        assert conv.completion_messages("u4", raw_tail=2, tweak="  ") == sent
+        assert conv.gather("u4", raw_tail=2, tweak="  ") == sent
 
-        edited = conv.completion_messages("edited", omit_from=ids[4], raw_tail=2)
+        edited = conv.gather("edited", omit_from=ids[4], raw_tail=2)
         assert edited == [
             {"role": "system", "content": "Be helpful."},
             {"role": "user", "content": "u1"},
@@ -172,13 +172,13 @@ def test_collectors():
             {"role": "user", "content": "edited"},
         ]
         try:
-            conv.completion_messages("nope", omit_from=999)
+            conv.gather("nope", omit_from=999)
         except ValueError as e:
             assert "not in this conversation" in str(e)
         else:
             raise AssertionError("missing omit_from should fail")
 
-        target = conv.next_clump(2, 1, 1)
+        target = conv.next_l1_range(2, 1, 1)
         assert target.anchor_id == ids[3]
         assert target.first_id == ids[2]
         assert target.folded == 1
@@ -191,12 +191,12 @@ def test_collectors():
         ]
 
         _digest(1, ids[2], ids[3], "RECORD2", prior_id=digest1)
-        assert conv.next_clump(2, 1, 1) is None
+        assert conv.next_l1_range(2, 1, 1) is None
 
         child = conv.fork("Child", "Terse", "Be brief.", ids[1])
         _insert(child.id, "user", "on child")
         assert [row.content for row in child.display_messages()] == ["u1", "a1", "on child"]
-        assert child.completion_messages("next", raw_tail=1) == [
+        assert child.gather("next", raw_tail=1) == [
             {"role": "system", "content": "Be brief."},
             {"role": "user", "content": "u1"},
             {"role": "assistant", "content": "RECORD1"},
@@ -208,7 +208,7 @@ def test_collectors():
         first_user = _insert(first.id, "user", "u1")
         first_reply = _insert(first.id, "assistant", "a1", "m")
         _insert(first.id, "user", "u2")
-        opening = first.next_clump(0, 1, 1)
+        opening = first.next_l1_range(0, 1, 1)
         assert opening.anchor_id == first_reply
         assert opening.first_id == first_user
         assert opening.folded == 1
@@ -219,11 +219,11 @@ def test_collectors():
             ("assistant", "a1"),
         ]
         try:
-            first.next_clump(0, 0, 1)
+            first.next_l1_range(0, 0, 1)
         except ValueError as e:
             assert "at least 1" in str(e)
         else:
-            raise AssertionError("a clump size below 1 should fail")
+            raise AssertionError("a range size below 1 should fail")
 
 
 def test_digest_note():
@@ -234,15 +234,15 @@ def test_digest_note():
         user_id = _insert(conv.id, "user", "u1")
         reply_id = _insert(conv.id, "assistant", "a1", "m")
         _digest(1, user_id, reply_id, _l1())
-        sent = conv.completion_messages("u2", raw_tail=0)
+        sent = conv.gather("u2", raw_tail=0)
         assert sent[-3]["content"] == _l1()
         assert sent[-2] == {"role": "system", "content": conversation._DIGEST_NOTE}
         assert sent[-1] == {"role": "user", "content": "u2"}
-        tweaked = conv.completion_messages("u2", raw_tail=0, tweak="Stop the tic.")
+        tweaked = conv.gather("u2", raw_tail=0, tweak="Stop the tic.")
         assert tweaked[-3] == {"role": "system", "content": "Stop the tic."}
         assert tweaked[-2] == {"role": "system", "content": conversation._DIGEST_NOTE}
         assert tweaked[-1] == {"role": "user", "content": "u2"}
-        prose = conv.completion_messages("u2", omit_from=user_id, raw_tail=0)
+        prose = conv.gather("u2", omit_from=user_id, raw_tail=0)
         assert prose[-1] == {"role": "user", "content": "u2"}
         assert conversation._DIGEST_NOTE not in [message["content"] for message in prose]
 
@@ -264,7 +264,7 @@ def test_straddle():
 
         # Compacted from the fork: the range starts on the parent's rows.
         _digest(1, p[0], fork_reply, "FORKREC", run_in=fork.id)
-        assert fork.completion_messages("next", raw_tail=0) == [
+        assert fork.gather("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "user", "content": "u1"},
             {"role": "user", "content": "u2"},
@@ -280,7 +280,7 @@ def test_straddle():
             {"role": "user", "content": "u2"},
             {"role": "assistant", "content": "a2"},
         ]
-        assert parent.completion_messages("next", raw_tail=0) == raw_parent + [
+        assert parent.gather("next", raw_tail=0) == raw_parent + [
             {"role": "user", "content": "next"},
         ]
 
@@ -288,7 +288,7 @@ def test_straddle():
         _insert(parent.id, "user", "u3p")
         parent_reply = _insert(parent.id, "assistant", "a3p", "m")
         _digest(1, p[0], parent_reply, "PARENTREC", run_in=parent.id)
-        assert parent.completion_messages("next", raw_tail=0) == [
+        assert parent.gather("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "user", "content": "u1"},
             {"role": "user", "content": "u2"},
@@ -296,14 +296,14 @@ def test_straddle():
             {"role": "assistant", "content": "PARENTREC"},
             {"role": "user", "content": "next"},
         ]
-        assert fork.completion_messages("next", raw_tail=0)[4] == {
+        assert fork.gather("next", raw_tail=0)[4] == {
             "role": "assistant", "content": "FORKREC",
         }
 
         # A fork of the fork, cut after the anchor, holds both ends too.
         grand = fork.fork("Grand", "Helpful", "P", fork_reply)
         _insert(grand.id, "user", "g1")
-        assert grand.completion_messages("next", raw_tail=0) == [
+        assert grand.gather("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "user", "content": "u1"},
             {"role": "user", "content": "u2"},
@@ -315,12 +315,12 @@ def test_straddle():
 
         # An L2 over the same straddling range wins where it applies.
         _digest(2, p[0], fork_reply, "L2FORK", run_in=fork.id)
-        assert fork.completion_messages("next", raw_tail=0) == [
+        assert fork.gather("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "L2FORK"},
             {"role": "user", "content": "next"},
         ]
-        assert parent.completion_messages("next", raw_tail=0)[4] == {
+        assert parent.gather("next", raw_tail=0)[4] == {
             "role": "assistant", "content": "PARENTREC",
         }
         # The anchor's segments: the fork's own rows, then the parent to its cut.
@@ -329,8 +329,8 @@ def test_straddle():
         ]
 
 
-def test_clumps():
-    """Null is skipped on the way out. The collector returns one full clump."""
+def test_l1_ranges():
+    """Null is skipped on the way out. The collector returns one full L1 range."""
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
@@ -341,15 +341,15 @@ def test_clumps():
         reply_ids = ids[1::2]
 
         # Four assistant replies sit outside a tail of one pair. Ten do not.
-        assert conv.next_clump(2, 10, 5) is None
-        clump = conv.next_clump(2, 2, 2)
-        assert clump.prior_text is None
-        assert clump.prior_id is None
-        assert clump.first_id == ids[0]
-        assert clump.folded == 2
-        assert clump.remaining == 2
-        assert clump.anchor_id == reply_ids[1]
-        assert [(row.role, row.content) for row in clump.exchanges] == [
+        assert conv.next_l1_range(2, 10, 5) is None
+        l1_range = conv.next_l1_range(2, 2, 2)
+        assert l1_range.prior_text is None
+        assert l1_range.prior_id is None
+        assert l1_range.first_id == ids[0]
+        assert l1_range.folded == 2
+        assert l1_range.remaining == 2
+        assert l1_range.anchor_id == reply_ids[1]
+        assert [(row.role, row.content) for row in l1_range.exchanges] == [
             ("user", "u1"),
             ("assistant", "a1"),
             ("user", "u2"),
@@ -358,7 +358,7 @@ def test_clumps():
 
         obj = _digest(1, ids[0], reply_ids[1], "OBJECT")
         assert [row.content for row in conv.display_messages()][:2] == ["u1", "a1"]
-        sent = conv.completion_messages("u6", raw_tail=2)
+        sent = conv.gather("u6", raw_tail=2)
         assert sent == [
             {"role": "system", "content": "Be helpful."},
             {"role": "user", "content": "u1"},
@@ -373,7 +373,7 @@ def test_clumps():
             {"role": "user", "content": "u6"},
         ]
 
-        nxt = conv.next_clump(2, 2, 2)
+        nxt = conv.next_l1_range(2, 2, 2)
         assert nxt.prior_text == "OBJECT"
         assert nxt.prior_id == obj
         assert nxt.first_id == ids[4]
@@ -387,36 +387,36 @@ def test_clumps():
             ("assistant", "a4"),
         ]
 
-        # A record anchored inside the next span stops the collector.
+        # A digest anchored inside the next range stops the collector.
         _digest(1, ids[6], reply_ids[3], "OBJECT2", prior_id=obj)
-        assert conv.next_clump(2, 2, 2) is None
+        assert conv.next_l1_range(2, 2, 2) is None
 
         # The tail stays raw even when a compaction is anchored inside it.
         _digest(1, ids[8], reply_ids[4], "TAILOBJ")
-        tailed = conv.completion_messages("u6", raw_tail=2)
+        tailed = conv.gather("u6", raw_tail=2)
         assert tailed[-3:] == [
             {"role": "user", "content": "u5"},
             {"role": "assistant", "content": "a5"},
             {"role": "user", "content": "u6"},
         ]
-        assert conv.completion_messages("u6", raw_tail=0)[-2:] == [
+        assert conv.gather("u6", raw_tail=0)[-2:] == [
             {"role": "assistant", "content": "TAILOBJ"},
             {"role": "user", "content": "u6"},
         ]
 
-        # Three replies and a clump of two: one full clump, the third waits.
+        # Three replies and a range of two: one full range, the third waits.
         half = Conversation.create("Half", "Helpful", "Be helpful.")
         half_ids = []
         for n in range(1, 4):
             half_ids.append(_insert(half.id, "user", f"u{n}"))
             half_ids.append(_insert(half.id, "assistant", f"a{n}", "m"))
-        one = half.next_clump(0, 2, 2)
+        one = half.next_l1_range(0, 2, 2)
         assert one.anchor_id == half_ids[3]
         assert one.remaining == 1
         # A record anchored in the tail covers the rows under it. With a
         # tail of one row, u3 sits under that anchor: nothing newer waits.
         _digest(1, half_ids[4], half_ids[5], "TAIL")
-        assert half.next_clump(1, 2, 2) is None
+        assert half.next_l1_range(1, 2, 2) is None
 
 
 class Capture:
@@ -780,8 +780,8 @@ def _l1(**fields):
     return json.dumps(body)
 
 
-def test_clump_request():
-    """The clump request omits an opening prior and keeps a later one."""
+def test_l1_request():
+    """The L1 request omits an opening prior and keeps a later one."""
     opening = Box(
         prior_text=None,
         exchanges=[
@@ -789,7 +789,7 @@ def test_clump_request():
             Box(id=2, role="assistant", content="hi"),
         ],
     )
-    messages = compact.clump_messages("SYSTEM", opening)
+    messages = compact.l1_messages("SYSTEM", opening)
     assert len(messages) == 2
     assert messages[0] == {"role": "system", "content": "SYSTEM"}
     assert messages[1]["role"] == "user"
@@ -805,7 +805,7 @@ def test_clump_request():
         prior_text=stored,
         exchanges=[Box(id=3, role="user", content="next")],
     )
-    later_body = json.loads(compact.clump_messages("SYSTEM", later)[1]["content"])
+    later_body = json.loads(compact.l1_messages("SYSTEM", later)[1]["content"])
     assert later_body["previous_record"]["clock"] == "evening"
     assert list(later_body) == ["previous_record", "exchanges"]
 
@@ -905,7 +905,7 @@ def test_accept_l2():
 
 
 def test_compaction_report():
-    """Dashboard counts follow the gather rules and the clump rules."""
+    """Dashboard counts follow the gather rules and the L1 range rules."""
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "P")
@@ -924,9 +924,9 @@ def test_compaction_report():
         assert report.eligible == 1
         assert report.state == "ready"
         assert report.next_kind == "opening"
-        assert report.clumps_remaining == 1
+        assert report.l1_remaining == 1
         assert report.next_anchor_id == first
-        assert conv.next_clump(2, 1, 1).anchor_id == first
+        assert conv.next_l1_range(2, 1, 1).anchor_id == first
 
         _digest(1, uu, first, "RR")
         done = compact_page.compaction_report(conv, 2, 1, 1)
@@ -942,7 +942,7 @@ def test_compaction_report():
         # The measured reply's request, rebuilt: the tail of two holds the
         # record's reply as written, so the record is not applied there.
         assert done.sent_before_measured == 1 + 2 + 4 + 1
-        assert done.before_user_messages == 1
+        assert done.before_user_lines == 1
         assert done.before_user_chars == 2
         assert done.before_raw_messages == 0
         assert done.l1_sent == 1
@@ -954,7 +954,7 @@ def test_compaction_report():
         assert done.replaced_chars == 4
         assert done.l1_chars == 2
         assert done.l1_digests[0].folded == 1
-        assert conv.next_clump(2, 1, 1) is None
+        assert conv.next_l1_range(2, 1, 1) is None
 
         short = Conversation.create("Short", "Helpful", "P")
         _insert(short.id, "user", "U")
@@ -976,7 +976,7 @@ def test_compaction_report():
         assert older_report.before_raw_messages == 1
         assert older_report.l1_sent == 1
         assert older_report.gathered_messages == 1 + 2 + 1 + 1
-        assert older.next_clump(0, 2, 2) is None
+        assert older.next_l1_range(0, 2, 2) is None
 
         wide = Conversation.create("Wide", "Helpful", "P")
         ids = []
@@ -986,7 +986,7 @@ def test_compaction_report():
         _insert(wide.id, "assistant", "tail", "m", 8)
         wide_report = compact_page.compaction_report(wide, 1, 2, 2)
         assert wide_report.state == "ready"
-        assert wide_report.clumps_remaining == 2
+        assert wide_report.l1_remaining == 2
         assert wide_report.full_chars == 2 + 3 + 2 + 4
         assert wide_report.leftover_replies == 0
         assert wide_report.next_anchor_id == ids[1]
@@ -1000,9 +1000,9 @@ def test_compaction_report():
         assert later_report.replaced_chars == 2 + 3
         assert later_report.l1_digests[0].folded == 2
         assert later_report.l1_digests[0].anchor_id == ids[1]
-        assert later_report.clumps_remaining == 1
+        assert later_report.l1_remaining == 1
         assert later_report.next_anchor_id == ids[3]
-        assert later_report.before_user_messages == 4
+        assert later_report.before_user_lines == 4
         assert later_report.before_user_chars == 4
         assert later_report.before_raw_messages == 2
         assert later_report.before_raw_chars == 2 + 4
@@ -1022,12 +1022,12 @@ def test_compaction_report():
         assert "1.8 characters per token" in compact_page.observed_line(later_report)
 
 
-def _measured_log(assistants_outside, prompt_tokens):
-    """assistants_outside pairs, then a raw tail of 30. The last reply holds the count."""
+def _measured_log(replies_outside, prompt_tokens):
+    """replies_outside pairs, then a raw tail of 30. The last reply holds the count."""
     conv = Conversation.create("Chat", "Helpful", "Be helpful.")
     model = "openai/gpt-4o-mini"
     reply_ids = []
-    for i in range(assistants_outside):
+    for i in range(replies_outside):
         _insert(conv.id, "user", f"u{i}")
         reply_ids.append(_insert(conv.id, "assistant", f"a{i}", model))
     for i in range(29):
@@ -1040,7 +1040,7 @@ def _measured_log(assistants_outside, prompt_tokens):
 
 
 async def test_compaction_button():
-    """The header button appears only when a clump is waiting at the window."""
+    """The header button appears only when a range is waiting at the window."""
     with tempfile.TemporaryDirectory() as tmp:
         prompts_dir = Path(tmp) / "prompts"
         prompts_dir.mkdir()
@@ -1078,12 +1078,12 @@ async def test_compaction_button():
             board_html = await board.get_data(as_text=True)
             assert "This page does not run a pass." not in board_html
             assert 'id="compact-start"' in board_html
-            assert "Compact one clump" in board_html
-            assert "Each click compacts one clump." in board_html
+            assert "Compact one L1 range" in board_html
+            assert "Each click compacts one L1 range." in board_html
             assert "The last reply is at the working window." in board_html
             assert "GPT-4o mini" in board_html
             assert "~x-ai/grok-latest" in board_html
-            assert "1 full clump can run." in board_html
+            assert "1 full L1 range can run." in board_html
             missing = await client.get("/c/999/compact")
             assert missing.status_code == 404
 
@@ -1100,7 +1100,7 @@ async def test_compaction_button():
             short_board = await client.get(f"/c/{short.id}/compact")
             short_html = await short_board.get_data(as_text=True)
             assert 'id="compact-start"' not in short_html
-            assert "No full clump is ready, so this page has nothing to run." in short_html
+            assert "No full range is ready, so this page has nothing to run." in short_html
 
             done, reply_ids = _measured_log(10, 40)
             _digest(1, reply_ids[0] - 1, reply_ids[-1], "OBJECT")
@@ -1116,7 +1116,7 @@ def _message_rows(conversation_id):
 
 
 async def test_do_compact():
-    """One POST compacts one clump. A bad reply and a second tab write nothing."""
+    """One POST compacts one L1 range. A bad reply and a second tab write nothing."""
     replies = []
     seen = []
 
@@ -1133,13 +1133,13 @@ async def test_do_compact():
         prompts_dir = Path(tmp) / "prompts"
         prompts_dir.mkdir()
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
-        (prompts_dir / "_compress.md").write_text(
+        (prompts_dir / "_compact_L1.md").write_text(
             "---\ntitle: Compress\n---\n\nYou compact one block.\n"
         )
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
-        app.cfg.compaction.raw_messages = 0
-        app.cfg.compaction.opening_assistants = 2
-        app.cfg.compaction.clump_assistants = 2
+        app.cfg.compaction.raw_tail = 0
+        app.cfg.compaction.l1_opening_replies = 2
+        app.cfg.compaction.l1_range_replies = 2
         async with app.test_client() as client:
             missing = await client.post("/do-compact", form={"conversation_id": 999})
             assert missing.status_code == 404
@@ -1167,8 +1167,8 @@ async def test_do_compact():
             opened_body = await opened.get_json()
             assert opened_body["anchor_id"] == reply_ids[1]
             assert opened_body["folded"] == 2
-            assert opened_body["clumps_remaining"] == 1
-            assert opened_body["spans_remaining"] == 0
+            assert opened_body["l1_remaining"] == 1
+            assert opened_body["l2_remaining"] == 0
             assert opened_body["duration"] >= 0
             delta = compact_page.tokens(len("a1") + len("a2") - len(first_text))
             if delta < 0:
@@ -1204,7 +1204,7 @@ async def test_do_compact():
             assert first.duration_ms >= 0
             assert first.run_in == conv.id
             prompt_row = _prompt_text(first.prompt_id)
-            assert prompt_row.name == "_compress.md"
+            assert prompt_row.name == "_compact_L1.md"
             assert prompt_row.text == "You compact one block."
 
             continued = await client.post("/do-compact", form={"conversation_id": conv.id})
@@ -1212,7 +1212,7 @@ async def test_do_compact():
             continued_body = await continued.get_json()
             assert continued_body["anchor_id"] == reply_ids[3]
             assert continued_body["folded"] == 2
-            assert continued_body["clumps_remaining"] == 0
+            assert continued_body["l1_remaining"] == 0
             later = json.loads(seen[1]["messages"][1]["content"])
             assert later["previous_record"]["clock"] == "evening"
             assert list(later) == ["previous_record", "exchanges"]
@@ -1253,7 +1253,7 @@ async def test_do_compact():
 
 
 def test_l2_gather():
-    """An L2 outside the tail replaces its span. The tail stays raw."""
+    """An L2 digest outside the tail replaces its range. The tail stays raw."""
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "P")
@@ -1265,7 +1265,7 @@ def test_l2_gather():
         for n, reply_id in enumerate(reply, start=1):
             _digest(1, ids[2 * (n - 1)], reply_id, f"R{n}")
 
-        waiting = conv.next_l2(0, 2)
+        waiting = conv.next_l2_range(0, 2)
         assert waiting.anchor_id == reply[1]
         assert waiting.first_id == ids[0]
         assert waiting.prior_id is None
@@ -1279,12 +1279,12 @@ def test_l2_gather():
             ("assistant", "R2"),
         ]
         both = compact_page.compaction_report(conv, 0, 1, 1, 2)
-        assert both.l2_groups_remaining == 2
+        assert both.l2_remaining == 2
         assert both.l2_available_chars == 8 + 8
         assert both.l2_state == "ready"
 
         span_id = _digest(2, ids[0], reply[1], "SPAN")
-        sent = conv.completion_messages("next", raw_tail=0)
+        sent = conv.gather("next", raw_tail=0)
         assert sent == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "SPAN"},
@@ -1294,11 +1294,11 @@ def test_l2_gather():
             {"role": "assistant", "content": "R4"},
             {"role": "user", "content": "next"},
         ]
-        tweaked = conv.completion_messages("next", raw_tail=0, tweak="Stop the tic.")
+        tweaked = conv.gather("next", raw_tail=0, tweak="Stop the tic.")
         assert tweaked[-2] == {"role": "system", "content": "Stop the tic."}
         assert tweaked[1]["content"] == "SPAN"
 
-        nxt = conv.next_l2(0, 2)
+        nxt = conv.next_l2_range(0, 2)
         assert nxt.anchor_id == reply[3]
         assert nxt.first_id == ids[4]
         assert nxt.prior_id == span_id
@@ -1310,24 +1310,24 @@ def test_l2_gather():
             ("user", "u4"),
             ("assistant", "R4"),
         ]
-        assert conv.next_l2(0, 3) is None
+        assert conv.next_l2_range(0, 3) is None
         folded = compact_page.compaction_report(conv, 0, 1, 1, 2)
         assert folded.l2_sent == 1
         assert folded.l2_sent_chars == 4
         assert folded.l2_saved_chars == 4
         assert folded.covered_messages == 4
         assert folded.covered_chars == 8
-        assert folded.before_user_messages == 2
+        assert folded.before_user_lines == 2
         assert folded.l1_sent == 2
         assert folded.gathered_messages == 6
         assert folded.gathered_chars == 1 + 4 + 8
         # The cascade: records the size of their replies, so L1 saves
-        # nothing here, and the L2 takes the first span from 8 to 4.
+        # nothing here, and the L2 takes the first range from 8 to 4.
         assert folded.raw_messages == 9
         assert folded.raw_chars == 1 + 16
         assert folded.after_l1_messages == 9
         assert folded.after_l1_chars == 1 + 16
-        assert folded.l2_groups_remaining == 1
+        assert folded.l2_remaining == 1
         assert folded.l2_digests[0].anchor_id == reply[1]
         assert folded.l2_digests[0].in_tail is False
         assert folded.l2_digests[0].raw_chars == 8
@@ -1341,15 +1341,15 @@ def test_l2_gather():
         )
 
         _digest(2, ids[4], reply[3], "SPAN2", prior_id=span_id)
-        assert conv.completion_messages("next", raw_tail=0) == [
+        assert conv.gather("next", raw_tail=0) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "SPAN"},
             {"role": "assistant", "content": "SPAN2"},
             {"role": "user", "content": "next"},
         ]
-        assert conv.next_l2(0, 2) is None
+        assert conv.next_l2_range(0, 2) is None
 
-        # A raw reply inside the span: nothing is offered.
+        # A raw reply inside the range: nothing is offered.
         hole = Conversation.create("Hole", "Helpful", "P")
         _insert(hole.id, "user", "u1")
         first = _insert(hole.id, "assistant", "a1", "m")
@@ -1362,10 +1362,10 @@ def test_l2_gather():
         _digest(1, first - 1, first, "R1")
         _digest(1, third - 1, third, "R3")
         _digest(1, fourth - 1, fourth, "R4")
-        assert hole.next_l2(0, 2) is None
-        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_groups_remaining == 0
+        assert hole.next_l2_range(0, 2) is None
+        assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_remaining == 0
 
-        # An anchor in the raw tail does not cover the prefix and does not start a group.
+        # An anchor in the raw tail does not cover the older rows and does not start a range.
         tailed = Conversation.create("Tail", "Helpful", "P")
         _insert(tailed.id, "user", "u1")
         outside = _insert(tailed.id, "assistant", "a1", "m")
@@ -1375,8 +1375,8 @@ def test_l2_gather():
         _digest(1, first_user, outside, "R1")
         _digest(1, inside - 1, inside, "R2")
         _digest(2, first_user, inside, "TAIL")
-        assert tailed.next_l2(2, 1) is None
-        assert tailed.completion_messages("next", raw_tail=2) == [
+        assert tailed.next_l2_range(2, 1) is None
+        assert tailed.gather("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
             {"role": "user", "content": "u1"},
             {"role": "assistant", "content": "R1"},
@@ -1385,7 +1385,7 @@ def test_l2_gather():
             {"role": "user", "content": "next"},
         ]
         _digest(2, first_user, outside, "OLD")
-        assert tailed.completion_messages("next", raw_tail=2) == [
+        assert tailed.gather("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
             {"role": "assistant", "content": "OLD"},
             {"role": "user", "content": "u2"},
@@ -1393,7 +1393,7 @@ def test_l2_gather():
             {"role": "user", "content": "next"},
         ]
         try:
-            tailed.next_l2(0, 0)
+            tailed.next_l2_range(0, 0)
         except ValueError as e:
             assert "at least 1" in str(e)
         else:
@@ -1418,11 +1418,11 @@ async def test_do_l2():
         prompts_dir = Path(tmp) / "prompts"
         prompts_dir.mkdir()
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
-        prompt = prompts_dir / "_L2_compress.md"
+        prompt = prompts_dir / "_compact_L2.md"
         prompt.write_text("---\ntitle: L2 compress\n---\n\nYou compact one span.\n")
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(handler), prompts_dir)
-        app.cfg.compaction.raw_messages = 0
-        app.cfg.compaction.l2_records = 2
+        app.cfg.compaction.raw_tail = 0
+        app.cfg.compaction.l2_range_digests = 2
         app.cfg.models[0].working_tokens = 7
         async with app.test_client() as client:
             missing = await client.post("/do-l2-compact", form={"conversation_id": 999})
@@ -1460,8 +1460,8 @@ async def test_do_l2():
             board = await client.get(f"/c/{conv.id}/compact")
             board_html = await board.get_data(as_text=True)
             assert 'id="l2-start"' in board_html
-            assert "Compact one L2" in board_html
-            assert "No full clump is ready, so this page has nothing to run." not in board_html
+            assert "Compact one L2 range" in board_html
+            assert "No full range is ready, so this page has nothing to run." not in board_html
             assert "Saved at this step" in board_html
             assert "Raw, every message as written" in board_html
             assert "Will send." in board_html
@@ -1475,8 +1475,8 @@ async def test_do_l2():
             assert opened.status_code == 200
             opened_body = await opened.get_json()
             assert opened_body["anchor_id"] == reply_ids[1]
-            assert opened_body["spans_remaining"] == 1
-            assert opened_body["clumps_remaining"] == 0
+            assert opened_body["l2_remaining"] == 1
+            assert opened_body["l1_remaining"] == 0
             assert opened_body["duration"] >= 0
             gross = len("u1") + len("u2") + 2 * len(stored_l1)
             delta = compact_page.tokens(gross - len(first_text))
@@ -1506,14 +1506,14 @@ async def test_do_l2():
             assert first_span.prompt_tokens == 99
             assert first_span.completion_tokens == 12
             assert first_span.run_in == conv.id
-            assert _prompt_text(first_span.prompt_id).name == "_L2_compress.md"
+            assert _prompt_text(first_span.prompt_id).name == "_compact_L2.md"
             assert stored[1, reply_ids[1]].body == stored_l1
 
             continued = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
             assert continued.status_code == 200
             continued_body = await continued.get_json()
             assert continued_body["anchor_id"] == reply_ids[3]
-            assert continued_body["spans_remaining"] == 0
+            assert continued_body["l2_remaining"] == 0
             later = json.loads(seen[1]["messages"][1]["content"])
             assert later["previous_l2"]["where"] == "kitchen"
             assert list(later) == ["previous_l2", "span"]
@@ -1558,7 +1558,7 @@ async def test_do_l2():
             assert gone.status_code == 200
             gone_body = await gone.get_json()
             assert gone_body["anchor_id"] == bare_anchor
-            assert "_L2_compress.md" in gone_body["reason"]
+            assert "_compact_L2.md" in gone_body["reason"]
             assert len(seen) == calls
             assert (2, bare_anchor) not in _stored(bare.id)
 
@@ -1708,7 +1708,7 @@ async def test_tweak():
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
         (prompts_dir / "terse.md").write_text("---\ntitle: Terse\n---\n\nBe brief.\n")
         (prompts_dir / "_extract.md").write_text("---\ntitle: Extract\n---\n\nExtract only the named person.\n")
-        (prompts_dir / "_compress.md").write_text("---\ntitle: Compress\n---\n\nCompact.\n")
+        (prompts_dir / "_compact_L1.md").write_text("---\ntitle: Compress\n---\n\nCompact.\n")
         app = make_app(Path(tmp) / "chats.db", httpx.MockTransport(capture.handler), prompts_dir)
         async with app.test_client() as client:
             created = await client.post("/do-create-conversation", form={
@@ -1784,9 +1784,9 @@ def test_compaction_tables():
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
         ids = [_insert(conv.id, "user" if i % 2 == 0 else "assistant", f"m{i}") for i in range(6)]
 
-        db.c_insert_prompt_text.perform("_compress.md", "abc", "Compress.")
-        db.c_insert_prompt_text.perform("_compress.md", "abc", "Compress.")
-        prompt_id = db.q_prompt_text_id.first_row("_compress.md", "abc").id
+        db.c_insert_prompt_text.perform("_compact_L1.md", "abc", "Compress.")
+        db.c_insert_prompt_text.perform("_compact_L1.md", "abc", "Compress.")
+        prompt_id = db.q_prompt_text_id.first_row("_compact_L1.md", "abc").id
         assert db.conn.execute("SELECT count(*) AS n FROM prompt_texts").fetchone().n == 1
 
         when = dbmod.now_local()
@@ -1837,8 +1837,8 @@ def main():
     test_collectors()
     test_digest_note()
     test_straddle()
-    test_clumps()
-    test_clump_request()
+    test_l1_ranges()
+    test_l1_request()
     test_l2_request()
     test_accept_l1()
     test_accept_l2()

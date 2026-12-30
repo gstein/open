@@ -33,17 +33,17 @@ models:
 extraction_model: "openai/gpt-4o-mini"
 
 # Compacting old assistant replies. The operator starts a pass. Send does not.
-# The prompt is prompts/_compress.md and is not named here.
+# The prompt is prompts/_compact_L1.md and is not named here.
 compaction:
-  # Messages left raw at the end of a pass. Older assistant replies are compacted.
-  raw_messages: 30
-  # Assistant replies in the first compaction call. The L1 digest is
-  # anchored on the last of them.
-  opening_assistants: 10
-  # Assistant replies in each compaction call after the opening.
-  clump_assistants: 5
+  # Messages left raw at the end of the conversation. Older replies are compacted.
+  raw_tail: 30
+  # Replies in the opening L1 range. The L1 digest is anchored on the
+  # last of them.
+  l1_opening_replies: 10
+  # Replies in each L1 range after the opening.
+  l1_range_replies: 5
   # Alias. Redirects to the current Grok, which accepts a response schema.
   model: "~x-ai/grok-latest"
-  # L1 digests in one L2 span. The L2 digest is anchored on the last of
-  # them. The prompt is prompts/_L2_compress.md and is not named here.
-  l2_records: 10
+  # L1 digests in one L2 range. The L2 digest is anchored on the last of
+  # them. The prompt is prompts/_compact_L2.md and is not named here.
+  l2_range_digests: 10

@@ -171,7 +171,7 @@ class Conversation:
 
         None when that reply is not in this log, or the message before it
         is not a user message. The turns before that user message are not
-        returned. completion_messages walks them.
+        returned. gather walks them.
         """
         seen = False
         for row in self.messages():
@@ -218,7 +218,7 @@ class Conversation:
         """
         yield from self._rows_oldest_first()
 
-    def completion_messages(self, user_text, *, omit_from=None, raw_tail=30, tweak=None):
+    def gather(self, user_text, *, omit_from=None, raw_tail=30, tweak=None):
         """The chat-completions list for one turn.
 
         The system message is this conversation's stored prompt. Send
@@ -236,7 +236,7 @@ class Conversation:
         The request is that selection oldest first. A tweak, when set, is a
         second system message after that log and before the new user line.
         user_text is appended last, so it does not push a stored message
-        into the compacted prefix. When an assistant turn in that list is
+        out of the tail. When an assistant turn in that list is
         a JSON object, a system message after the tweak and before the new
         user line says the reply is prose. That note calls digests records,
         a word for the chat model, not this code.
@@ -284,14 +284,14 @@ class Conversation:
         messages.append({"role": "user", "content": user_text})
         return messages
 
-    def next_clump(self, raw_tail, opening_assistants, clump_assistants):
-        """The next unfinished clump outside the raw tail, or None.
+    def next_l1_range(self, raw_tail, l1_opening_replies, l1_range_replies):
+        """The next unfinished L1 range outside the raw tail, or None.
 
         Walk newest first. Past the tail, collect rows until the newest
         row that is done: one anchoring an applicable digest, or one inside
         the range of a digest anchored in the tail. The L1 digest anchored
-        there is the prior. The clump is the oldest clump_assistants
-        replies collected, opening_assistants when no digest exists yet,
+        there is the prior. The range is the oldest l1_range_replies
+        replies collected, l1_opening_replies when no digest exists yet,
         with the user lines among them. Fewer, and nothing is ready. A
         digest anchored in the tail already covers the rows under it, so
         they are not compacted twice even though the request sends them
@@ -301,10 +301,10 @@ class Conversation:
         exchanges, remaining). prior_text is the prior digest's text and
         prior_id its row, both None on the opening. first_id through
         anchor_id is the compressor's input. remaining counts the full
-        clumps the collected replies hold, this one included.
+        ranges the collected replies hold, this one included.
         """
-        if opening_assistants < 1 or clump_assistants < 1:
-            raise ValueError("clump sizes must be at least 1")
+        if l1_opening_replies < 1 or l1_range_replies < 1:
+            raise ValueError("range sizes must be at least 1")
         prior = None
         cover_to = None
         collected = []
@@ -323,44 +323,45 @@ class Conversation:
             collected.append(step.row)
         collected.reverse()
         replies = [i for i, row in enumerate(collected) if row.role == "assistant"]
-        size = clump_assistants if prior is not None else opening_assistants
+        size = l1_range_replies if prior is not None else l1_opening_replies
         if len(replies) < size:
             return None
-        span = collected[:replies[size - 1] + 1]
-        assistants = [row for row in span if row.role == "assistant"]
+        rows = collected[:replies[size - 1] + 1]
+        folded = [row for row in rows if row.role == "assistant"]
         return Box(
             prior_text=prior and prior.text,
             prior_id=prior and prior.id,
-            first_id=span[0].id,
-            anchor_id=assistants[-1].id,
-            folded=len(assistants),
-            exchanges=[Box(id=row.id, role=row.role, content=row.content) for row in span],
-            remaining=1 + (len(replies) - size) // clump_assistants,
+            first_id=rows[0].id,
+            anchor_id=folded[-1].id,
+            folded=len(folded),
+            exchanges=[Box(id=row.id, role=row.role, content=row.content) for row in rows],
+            remaining=1 + (len(replies) - size) // l1_range_replies,
         )
 
-    def next_l2(self, raw_tail, l2_records):
-        """The next unfinished L2 group outside the raw tail, or None.
+    def next_l2_range(self, raw_tail, l2_range_digests):
+        """The next unfinished L2 range outside the raw tail, or None.
 
         Walk newest first. Past the tail, collect rows until the newest
         row anchoring an applicable L2 digest; that digest is the prior.
         Among the rows collected, a row anchoring an applicable L1 digest
         is a digest, a user line goes as written, and a reply folded into
-        a digest is skipped. The group is the oldest l2_records digests
-        collected with the user lines among them. Fewer, and nothing is
-        ready. A reply that is neither a digest nor folded would sit raw inside the span;
-        the selection rules make that impossible, and met anyway nothing
-        is ready rather than a span with a hole. An L2 anchored in the
+        a digest is skipped. The range is the oldest l2_range_digests
+        digests collected with the user lines among them. Fewer, and
+        nothing is ready. A reply that is neither a digest nor folded
+        would sit raw inside the range; the selection rules make that
+        impossible, and met anyway nothing is ready rather than a range
+        with a hole. An L2 digest anchored in the
         tail already covers the rows under it. This method does not call
         a model and does not write.
 
         Returns Box(prior_text, prior_id, first_id, anchor_id, exchanges,
         gross_chars, remaining). prior_text is the prior digest's text and
-        prior_id its row, both None on the first span. exchanges are the
+        prior_id its row, both None on the first range. exchanges are the
         user lines and the L1 digests in order; gross_chars is their size,
         which is what would leave the chat request. remaining counts the
-        full groups the collected digests hold, this one included.
+        full ranges the collected digests hold, this one included.
         """
-        if l2_records < 1:
+        if l2_range_digests < 1:
             raise ValueError("l2 size must be at least 1")
         prior = None
         l2_cover = None
@@ -387,14 +388,14 @@ class Conversation:
                 collected.append(Box(row=step.row, digest=None))
         collected.reverse()
         digests = [i for i, item in enumerate(collected) if item.digest is not None]
-        if len(digests) < l2_records:
+        if len(digests) < l2_range_digests:
             return None
-        span = collected[:digests[l2_records - 1] + 1]
-        if any(item.digest is None and item.row.role == "assistant" for item in span):
+        rows = collected[:digests[l2_range_digests - 1] + 1]
+        if any(item.digest is None and item.row.role == "assistant" for item in rows):
             return None
         exchanges = []
         gross = 0
-        for item in span:
+        for item in rows:
             if item.digest is not None:
                 exchanges.append(Box(id=item.row.id, role="assistant", content=item.digest.text))
                 gross += len(item.digest.text)
@@ -404,11 +405,11 @@ class Conversation:
         return Box(
             prior_text=prior and prior.text,
             prior_id=prior and prior.id,
-            first_id=span[0].row.id,
-            anchor_id=span[-1].row.id,
+            first_id=rows[0].row.id,
+            anchor_id=rows[-1].row.id,
             exchanges=exchanges,
             gross_chars=gross,
-            remaining=len(digests) // l2_records,
+            remaining=len(digests) // l2_range_digests,
         )
 
     def fork(self, title, prompt_name, prompt_text, cut):

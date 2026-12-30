@@ -12,25 +12,25 @@
 [if-any stats.can_run]
 <p>
   <button type="button" class="btn btn-primary btn-sm" id="compact-start"
-          data-conversation="[conv.id]">Compact one clump</button>
+          data-conversation="[conv.id]">Compact one L1 range</button>
 </p>
-<p class="small text-muted">Each click compacts one clump. Click again for the next. Reload to refresh the counts.</p>
+<p class="small text-muted">Each click compacts one L1 range. Click again for the next. Reload to refresh the counts.</p>
 [end]
 [if-any stats.can_l2]
 <p>
   <button type="button" class="btn btn-primary btn-sm" id="l2-start"
-          data-conversation="[conv.id]">Compact one L2</button>
+          data-conversation="[conv.id]">Compact one L2 range</button>
 </p>
-<p class="small text-muted">Each click compacts one span. Click again for the next. Reload to refresh the counts.</p>
+<p class="small text-muted">Each click compacts one L2 range. Click again for the next. Reload to refresh the counts.</p>
 [end]
 [if-any stats.idle]
-<p class="small text-muted">No full clump is ready, so this page has nothing to run.</p>
+<p class="small text-muted">No full range is ready, so this page has nothing to run.</p>
 [end]
 <p id="compact-live" class="d-none" role="status"></p>
 <ul id="compact-log" class="mb-4"></ul>
 
 <h2 class="h6 text-uppercase text-muted">Work</h2>
-<p class="small text-muted">The next request at three sizes. Each line is the one above with one more layer applied, and saved at this step is the drop from that line, in tokens, so the two steps add up to the whole. Still available is what one more pass of that layer could take out of the current send: the text a full clump or span would replace, gross, before the digest that stands in for it.</p>
+<p class="small text-muted">The next request at three sizes. Each line is the one above with one more layer applied, and saved at this step is the drop from that line, in tokens, so the two steps add up to the whole. Still available is what one more pass of that layer could take out of the current send: the text a full range at that layer would replace, gross, before the digest that stands in for it.</p>
 <div class="table-responsive mb-3">
   <table class="table table-sm align-middle">
     <thead>
@@ -71,11 +71,11 @@
     </thead>
     <tbody>
       <tr><td>System prompt</td><td class="text-end">1</td><td class="text-end">[stats.prompt_chars]</td><td class="text-end">[stats.prompt_tokens_est]</td></tr>
-      <tr><td>User lines, before the tail</td><td class="text-end">[stats.before_user_messages]</td><td class="text-end">[stats.before_user_chars]</td><td class="text-end">[stats.before_user_tokens]</td></tr>
-      <tr><td>Assistant text still raw, before the tail</td><td class="text-end">[stats.before_raw_messages]</td><td class="text-end">[stats.before_raw_chars]</td><td class="text-end">[stats.before_raw_tokens]</td></tr>
+      <tr><td>User lines, before the tail</td><td class="text-end">[stats.before_user_lines]</td><td class="text-end">[stats.before_user_chars]</td><td class="text-end">[stats.before_user_tokens]</td></tr>
+      <tr><td>Replies still raw, before the tail</td><td class="text-end">[stats.before_raw_messages]</td><td class="text-end">[stats.before_raw_chars]</td><td class="text-end">[stats.before_raw_tokens]</td></tr>
       <tr><td>L1 digests, in place of the replies they folded</td><td class="text-end">[stats.l1_sent]</td><td class="text-end">[stats.l1_sent_chars]</td><td class="text-end">[stats.l1_sent_tokens]</td></tr>
-      <tr><td>L2 digests, in place of their spans</td><td class="text-end">[stats.l2_sent]</td><td class="text-end">[stats.l2_sent_chars]</td><td class="text-end">[stats.l2_sent_tokens]</td></tr>
-      <tr><td>Raw tail, [stats.tail_assistants] assistant and [stats.tail_users] user messages</td><td class="text-end">[stats.tail_messages]</td><td class="text-end">[stats.tail_chars]</td><td class="text-end">[stats.tail_tokens]</td></tr>
+      <tr><td>L2 digests, in place of their ranges</td><td class="text-end">[stats.l2_sent]</td><td class="text-end">[stats.l2_sent_chars]</td><td class="text-end">[stats.l2_sent_tokens]</td></tr>
+      <tr><td>Raw tail, [stats.tail_replies] replies and [stats.tail_user_lines] user lines</td><td class="text-end">[stats.tail_messages]</td><td class="text-end">[stats.tail_chars]</td><td class="text-end">[stats.tail_tokens]</td></tr>
       <tr><th>Will send</th><th class="text-end">[stats.gathered_messages]</th><th class="text-end">[stats.gathered_chars]</th><th class="text-end">[stats.gathered_tokens]</th></tr>
       <tr class="text-muted">
         <td style="padding-top: 1.25rem">Folded replies, omitted</td>
@@ -97,8 +97,8 @@
 <div class="card mb-4">
   <div class="card-body">
     <div class="fs-5 mb-2">[stats.messages] messages</div>
-    <div>[stats.users] user lines, [stats.user_chars] characters, about [stats.user_avg] each.</div>
-    <div>[stats.assistants] assistant replies, [stats.assistant_chars] characters, about [stats.assistant_avg] each.</div>
+    <div>[stats.user_lines] user lines, [stats.user_line_chars] characters, about [stats.user_line_avg] each.</div>
+    <div>[stats.replies] replies, [stats.reply_chars] characters, about [stats.reply_avg] each.</div>
     <div class="mt-2 small text-muted">[stats.own_messages] from this conversation. [stats.inherited_messages] inherited from a parent.</div>
   </div>
 </div>
@@ -109,7 +109,7 @@
     <div class="card h-100"><div class="card-body">
       <div class="text-muted small">Eligible replies</div>
       <div class="fs-4">[stats.eligible]</div>
-      <div class="small">assistant replies outside the raw tail</div>
+      <div class="small">replies outside the raw tail</div>
     </div></div>
   </div>
   <div class="col-6 col-lg-3">
@@ -123,7 +123,7 @@
     <div class="card h-100"><div class="card-body">
       <div class="text-muted small">L1 digests</div>
       <div class="fs-4">[stats.l1_count]</div>
-      <div class="small">one JSON digest per finished clump</div>
+      <div class="small">one JSON digest per finished L1 range</div>
     </div></div>
   </div>
   <div class="col-6 col-lg-3">
@@ -139,22 +139,22 @@
 <p class="small text-muted mb-4">
   [stats.model_label] ([stats.model_id]).
   Compressor [stats.compressor].
-  Raw tail [stats.raw_messages].
-  Opening clump [stats.opening].
-  Later clumps [stats.clump].
-  L2 group [stats.l2_records].
+  Raw tail [stats.raw_tail] messages.
+  Opening L1 range [stats.l1_opening_replies] replies.
+  L1 range [stats.l1_range_replies] replies.
+  L2 range [stats.l2_range_digests] L1 digests.
 </p>
 
 [if-any stats.has_l1]
 <details class="mb-4">
-  <summary class="h6 text-uppercase text-muted">Finished clumps</summary>
+  <summary class="h6 text-uppercase text-muted">L1 digests</summary>
   <div class="table-responsive mt-2">
     <table class="table table-sm align-middle">
       <thead>
         <tr>
           <th>Anchored on message</th>
           <th class="text-end">Replies folded</th>
-          <th class="text-end">Assistant characters</th>
+          <th class="text-end">Reply characters</th>
           <th class="text-end">Digest characters</th>
           <th class="text-end">Digest / text</th>
         </tr>
@@ -178,7 +178,7 @@
 [if-any stats.has_l2]
 <details class="mb-4">
   <summary class="h6 text-uppercase text-muted">L2 digests</summary>
-  <p class="small text-muted mt-2 mb-1">Each span at three sizes, in characters: the messages as written, the L1 digests and user lines the L2 read, and the L2 digest.</p>
+  <p class="small text-muted mt-2 mb-1">Each range at three sizes, in characters: the messages as written, the L1 digests and user lines the L2 read, and the L2 digest.</p>
   <div class="table-responsive">
     <table class="table table-sm align-middle">
       <thead>
@@ -197,7 +197,7 @@
         <tr>
           <td>[stats.l2_digests.anchor_id]</td>
           <td class="text-end">[stats.l2_digests.l1_count]</td>
-          <td class="text-end">[stats.l2_digests.users]</td>
+          <td class="text-end">[stats.l2_digests.user_lines]</td>
           <td class="text-end">[stats.l2_digests.raw]</td>
           <td class="text-end">[stats.l2_digests.omitted]</td>
           <td class="text-end">[stats.l2_digests.text]</td>
@@ -238,10 +238,10 @@
   // count. After a failure nothing is known, so both buttons come back.
   function settle(payload) {
     if (start) {
-      start.disabled = payload ? !payload.clumps_remaining : false;
+      start.disabled = payload ? !payload.l1_remaining : false;
     }
     if (l2) {
-      l2.disabled = payload ? !payload.spans_remaining : false;
+      l2.disabled = payload ? !payload.l2_remaining : false;
     }
   }
   function watch(button, path, working, finish) {
@@ -275,7 +275,7 @@
         }
         line(finish(payload));
         settle(payload);
-        if (payload.clumps_remaining || payload.spans_remaining) {
+        if (payload.l1_remaining || payload.l2_remaining) {
           live.textContent = "Click again for the next. Reload to refresh the counts.";
         } else {
           live.textContent = "Nothing further is waiting. Reload to see the column.";
@@ -292,15 +292,15 @@
         + " stored. Folded " + payload.folded
         + ". " + payload.saved
         + ". " + payload.duration + " seconds. "
-        + payload.clumps_remaining + " full clumps left.";
+        + payload.l1_remaining + " full L1 ranges left.";
     });
   }
   if (l2) {
-    watch(l2, "/do-l2-compact", "Compacting one span.", function (payload) {
+    watch(l2, "/do-l2-compact", "Compacting one L2 range.", function (payload) {
       return "Message " + payload.anchor_id
         + " stored. " + payload.saved
         + ". " + payload.duration + " seconds. "
-        + payload.spans_remaining + " full spans left.";
+        + payload.l2_remaining + " full L2 ranges left.";
     });
   }
 })();

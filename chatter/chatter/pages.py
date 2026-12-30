@@ -54,14 +54,14 @@ def validate_cfg(cfg):
         ids.append(mid)
     if not str(cfg.extraction_model).strip():
         raise SystemExit("config.yaml extraction_model is required")
-    if int(cfg.compaction.raw_messages) < 0:
-        raise SystemExit("config.yaml compaction.raw_messages must be zero or more")
-    if int(cfg.compaction.opening_assistants) < 1:
-        raise SystemExit("config.yaml compaction.opening_assistants must be at least 1")
-    if int(cfg.compaction.clump_assistants) < 1:
-        raise SystemExit("config.yaml compaction.clump_assistants must be at least 1")
-    if int(cfg.compaction.l2_records) < 1:
-        raise SystemExit("config.yaml compaction.l2_records must be at least 1")
+    if int(cfg.compaction.raw_tail) < 0:
+        raise SystemExit("config.yaml compaction.raw_tail must be zero or more")
+    if int(cfg.compaction.l1_opening_replies) < 1:
+        raise SystemExit("config.yaml compaction.l1_opening_replies must be at least 1")
+    if int(cfg.compaction.l1_range_replies) < 1:
+        raise SystemExit("config.yaml compaction.l1_range_replies must be at least 1")
+    if int(cfg.compaction.l2_range_digests) < 1:
+        raise SystemExit("config.yaml compaction.l2_range_digests must be at least 1")
 
 
 def _see_other(path: str):
@@ -152,8 +152,8 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     """Hover text when compaction is warranted, else None.
 
     The selected chat model has a working_tokens limit, the latest
-    assistant prompt count has reached it, and a full clump or a full L2
-    group is waiting outside the raw tail. The text names both numbers.
+    reply's prompt count has reached it, and a full L1 or L2 range is
+    waiting outside the raw tail. The text names both numbers.
     """
     model = find_model(cfg, model_id)
     if model is None or prompt_tokens is None:
@@ -161,9 +161,9 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     limit = model.get("working_tokens")
     if not limit or int(prompt_tokens) < int(limit):
         return None
-    clump_waiting = APP.compactor.next_clump(conv) is not None
-    l2_waiting = APP.compactor.next_l2(conv) is not None
-    if not clump_waiting and not l2_waiting:
+    l1_waiting = APP.compactor.next_l1_range(conv) is not None
+    l2_waiting = APP.compactor.next_l2_range(conv) is not None
+    if not l1_waiting and not l2_waiting:
         return None
     return (
         f"The last reply used {int(prompt_tokens)} prompt tokens. "
@@ -332,7 +332,7 @@ async def do_send():
             seen_own_user = True
             break
     raw_tail = APP.compactor.raw_tail
-    messages = conv.completion_messages(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
+    messages = conv.gather(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
     _LOGGER.info(
         f"Send conversation={conversation_id} model={model_id} history={_history_count(messages)}"
     )
@@ -435,7 +435,7 @@ async def do_regenerate():
         await quart.flash("That reply is not in this conversation.", "danger")
         return _see_other(back)
     raw_tail = APP.compactor.raw_tail
-    messages = conv.completion_messages(
+    messages = conv.gather(
         user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
         tweak=_tweak(conversation_id),
     )
@@ -500,7 +500,7 @@ async def do_edit():
         return _see_other(back)
 
     raw_tail = APP.compactor.raw_tail
-    messages = conv.completion_messages(
+    messages = conv.gather(
         text, omit_from=message_id, raw_tail=raw_tail, tweak=_tweak(conversation_id),
     )
     # The child may snapshot a different prompt than the parent.
