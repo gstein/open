@@ -920,7 +920,7 @@ def test_compaction_report():
         assert report.gathered_chars == 1 + 2 + 4 + 1 + 2
         assert report.raw_messages == 5
         assert report.raw_chars == 1 + 2 + 4 + 1 + 2
-        assert report.after_l1_chars == report.gathered_chars
+        assert report.l1_applied_chars == report.gathered_chars
         assert report.replies_outside == 1
         assert report.state == "ready"
         assert report.next_kind == "opening"
@@ -936,9 +936,9 @@ def test_compaction_report():
         # L2 to apply, so the last two lines agree.
         assert done.raw_messages == 5
         assert done.raw_chars == 10
-        assert done.after_l1_messages == 5
-        assert done.after_l1_chars == 8
-        assert done.after_l1_chars == done.gathered_chars
+        assert done.l1_applied_messages == 5
+        assert done.l1_applied_chars == 8
+        assert done.l1_applied_chars == done.gathered_chars
         # The measured reply's request, rebuilt: the tail of two holds the
         # record's reply as written, so the record is not applied there.
         assert done.sent_before_measured == 1 + 2 + 4 + 1
@@ -1013,7 +1013,7 @@ def test_compaction_report():
         assert later_report.gathered_chars == 1 + 4 + 6 + 3 + 4
         assert later_report.raw_messages == 10
         assert later_report.raw_chars == 1 + 4 + (2 + 3 + 2 + 4) + 4
-        assert later_report.after_l1_chars == later_report.gathered_chars
+        assert later_report.l1_applied_chars == later_report.gathered_chars
         # The measured reply follows a reply, not a user line, so its
         # request is everything older, with the record applied and the
         # tail of one as written.
@@ -1324,8 +1324,8 @@ def test_l2_gather():
         # nothing here, and the L2 takes the first range from 8 to 4.
         assert folded.raw_messages == 9
         assert folded.raw_chars == 1 + 16
-        assert folded.after_l1_messages == 9
-        assert folded.after_l1_chars == 1 + 16
+        assert folded.l1_applied_messages == 9
+        assert folded.l1_applied_chars == 1 + 16
         assert folded.l2_remaining == 1
         assert folded.l2_digests[0].anchor_id == reply[1]
         assert folded.l2_digests[0].in_tail is False
@@ -1462,8 +1462,9 @@ async def test_do_l2():
             assert "Compact one L2 range" in board_html
             assert "No range is ready, so this page has nothing to run." not in board_html
             assert "Saved at this step" in board_html
-            assert "Raw, every message as written" in board_html
-            assert "Will send." in board_html
+            assert "Raw: every message as written" in board_html
+            assert "L1 digests applied" in board_html
+            assert "L2 digests applied, what we send" in board_html
             assert "Folded into L2 digests, not sent" in board_html
             app.cfg.models[0].working_tokens = 7
 

@@ -37,10 +37,10 @@ def compaction_report(conv, raw_tail, l1_opening_replies, l1_range_replies, l2_r
     character totals by four.
 
     Three sizes of that request make the cascade: raw is every message as
-    written; after_l1 puts the applied L1 digests in place of their replies
-    and nothing else; gathered puts the applied L2 digests over their ranges
-    too, and is what goes out. The L1 saving is raw less after_l1 and the
-    L2 saving is after_l1 less gathered, so the two add up to the whole.
+    written; l1_applied puts each applied L1 digest in place of the replies
+    it folded and nothing else; gathered applies the L2 digests too, and is
+    what goes out. The L1 saving is raw less l1_applied and the L2 saving
+    is l1_applied less gathered, so the two add up to the whole.
 
     sent_before_measured is the size of the request that produced the
     last reply holding a prompt count, rebuilt by gather
@@ -285,8 +285,8 @@ def compaction_report(conv, raw_tail, l1_opening_replies, l1_range_replies, l2_r
         sent_before_measured=sent_before,
         raw_messages=1 + len(rows),
         raw_chars=len(conv.prompt_text) + user_line_chars + reply_chars,
-        after_l1_messages=gathered_messages - l2_sent + l2_folded,
-        after_l1_chars=gathered - l2_sent_chars + l2_folded_chars,
+        l1_applied_messages=gathered_messages - l2_sent + l2_folded,
+        l1_applied_chars=gathered - l2_sent_chars + l2_folded_chars,
         gathered_messages=gathered_messages,
         gathered_chars=gathered,
         before_user_lines=before_user_lines,
@@ -536,11 +536,11 @@ def render_page(conv):
     # Each step's saving is the difference between neighbouring lines, in
     # tokens, so the two steps add up to raw less what we will send.
     raw_tokens = tokens(report.raw_chars)
-    after_l1_tokens = tokens(report.after_l1_chars)
+    l1_applied_tokens = tokens(report.l1_applied_chars)
     gathered_tokens = tokens(report.gathered_chars)
     cascade = [
         Box(
-            stage="Raw, every message as written",
+            stage="Raw: every message as written",
             messages=commas(report.raw_messages),
             chars=commas(report.raw_chars),
             tokens=commas(raw_tokens),
@@ -548,19 +548,19 @@ def render_page(conv):
             available="",
         ),
         Box(
-            stage="After L1, an L1 digest in place of each finished L1 range",
-            messages=commas(report.after_l1_messages),
-            chars=commas(report.after_l1_chars),
-            tokens=commas(after_l1_tokens),
-            saved=saved_phrase(raw_tokens - after_l1_tokens),
+            stage="L1 digests applied: each in place of the replies it folded",
+            messages=commas(report.l1_applied_messages),
+            chars=commas(report.l1_applied_chars),
+            tokens=commas(l1_applied_tokens),
+            saved=saved_phrase(raw_tokens - l1_applied_tokens),
             available=f"{commas(tokens(report.ready_chars))} tokens of replies",
         ),
         Box(
-            stage="After L2, an L2 digest in place of each finished L2 range. Will send.",
+            stage="L2 digests applied, what we send: each in place of the L1 digests and user lines it folded",
             messages=commas(report.gathered_messages),
             chars=commas(report.gathered_chars),
             tokens=commas(gathered_tokens),
-            saved=saved_phrase(after_l1_tokens - gathered_tokens),
+            saved=saved_phrase(l1_applied_tokens - gathered_tokens),
             available=f"{commas(tokens(report.l2_available_chars))} tokens of user lines and L1 digests",
         ),
     ]

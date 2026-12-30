@@ -178,7 +178,7 @@
 [if-any stats.has_l2]
 <details class="mb-4">
   <summary class="h6 text-uppercase text-muted">L2 digests</summary>
-  <p class="small text-muted mt-2 mb-1">Each range at three sizes, in characters: the messages as written, the L1 digests and user lines the L2 read, and the L2 digest.</p>
+  <p class="small text-muted mt-2 mb-1">Each range at three sizes, in characters: the messages as written, the L1 digests and user lines with L1 applied, and the L2 digest.</p>
   <div class="table-responsive">
     <table class="table table-sm align-middle">
       <thead>
@@ -187,7 +187,7 @@
           <th class="text-end">L1 digests</th>
           <th class="text-end">User lines</th>
           <th class="text-end">Raw</th>
-          <th class="text-end">After L1</th>
+          <th class="text-end">L1 applied</th>
           <th class="text-end">L2 digest</th>
           <th class="text-end">Sent</th>
         </tr>
