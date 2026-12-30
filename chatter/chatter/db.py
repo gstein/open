@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import logging
 import pathlib
@@ -50,3 +51,23 @@ def db():
     if _DB is None:
         raise RuntimeError("open_db() has not been called")
     return _DB
+
+
+@contextlib.contextmanager
+def transaction():
+    """Run the block in one transaction: commit at the end, roll back if it raises.
+
+    The exception propagates after the rollback. The block may await
+    between statements; the connection is synchronous, so the transaction
+    simply stays open across the await, as regenerate and edit need when
+    they insert a row before the model call and another after it.
+    """
+    conn = db().conn
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    except BaseException as e:
+        conn.rollback()
+        _LOGGER.info(f"Rolled back on {type(e).__name__}")
+        raise
+    conn.commit()

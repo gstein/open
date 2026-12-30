@@ -395,24 +395,10 @@ async def _compact_one(conv):
     accepted = compact.accept_record(result.text)
     if "reason" in accepted:
         return quart.jsonify(record_id=clump.record_id, reason=accepted.reason)
-    conn = dbmod.db().conn
-    conn.execute("BEGIN")
-    err = None
-    try:
+    with dbmod.transaction():
         for message_id in clump.null_ids:
             dbmod.db().c_set_compact.perform("null", message_id)
         dbmod.db().c_set_compact.perform(accepted.text, clump.record_id)
-    except Exception:
-        err = "failed"
-        raise
-    finally:
-        if err:
-            conn.rollback()
-            _LOGGER.info(
-                f"Compact rolled back conversation={conv.id} record={clump.record_id}"
-            )
-        else:
-            conn.commit()
     folded = len(clump.null_ids) + 1
     original = sum(len(row.content) for row in clump.exchanges if row.role == "assistant")
     delta = _tokens(original - len(accepted.text))
@@ -464,22 +450,8 @@ async def _l2_one(conv):
     accepted = compact.accept_l2(result.text)
     if "reason" in accepted:
         return quart.jsonify(anchor_id=group.anchor_id, reason=accepted.reason)
-    conn = dbmod.db().conn
-    conn.execute("BEGIN")
-    err = None
-    try:
+    with dbmod.transaction():
         dbmod.db().c_set_l2.perform(accepted.text, group.anchor_id)
-    except Exception:
-        err = "failed"
-        raise
-    finally:
-        if err:
-            conn.rollback()
-            _LOGGER.info(
-                f"L2 rolled back conversation={conv.id} anchor={group.anchor_id}"
-            )
-        else:
-            conn.commit()
     delta = _tokens(group.gross_chars - len(accepted.text))
     saved = _saved_phrase(delta)
     fresh = Conversation.load(conv.id)
@@ -766,42 +738,24 @@ def register(app: quart.Quart):
 
         # The new conversation and its reply commit together. A failed call
         # rolls the conversation back, so no empty fork is left behind.
-        conn = dbmod.db().conn
-        conn.execute("BEGIN")
-        err = None
-        child = None
         _LOGGER.info(
             f"Regenerate conversation={conversation_id} message={message_id} "
             f"cut={user_row.id} model={model_id} history={_history_count(messages)}"
         )
         try:
-            child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
-            transport = getattr(quart.current_app, "http_transport", None)
-            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
-            dbmod.db().c_insert_message.perform(
-                child.id, "assistant", result.text, model_id, dbmod.now_local(),
-                result.prompt_tokens,
-            )
-        except openrouter.MissingKey as e:
-            err = str(e)
-        except openrouter.OpenRouterError as e:
-            err = str(e)
-        except Exception:
-            err = "failed"
-            raise
-        finally:
-            if err:
-                conn.rollback()
-                _LOGGER.info(
-                    f"Regenerate rolled back conversation={conversation_id} message={message_id}"
+            with dbmod.transaction():
+                child = conv.fork(title, conv.prompt_name, conv.prompt_text, user_row.id)
+                transport = getattr(quart.current_app, "http_transport", None)
+                result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+                dbmod.db().c_insert_message.perform(
+                    child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                    result.prompt_tokens,
                 )
-            else:
-                conn.commit()
-                _copy_tweak(conversation_id, child.id)
-                _LOGGER.info(f"Regenerate committed child={child.id}")
-        if err:
-            await quart.flash(err, "danger")
+        except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+            await quart.flash(str(e), "danger")
             return _see_other(back)
+        _copy_tweak(conversation_id, child.id)
+        _LOGGER.info(f"Regenerate committed child={child.id}")
         return _see_other(f"/c/{child.id}?at={user_row.id}")
 
     @app.post("/do-edit")
@@ -847,45 +801,26 @@ def register(app: quart.Quart):
         messages[0]["content"] = prompt_text
         title = f"{conv.title} · edit"[:200]
 
-        conn = dbmod.db().conn
-        conn.execute("BEGIN")
-        err = None
-        child = None
-        edited_id = None
         _LOGGER.info(
             f"Edit conversation={conversation_id} message={message_id} "
             f"cut={cut} model={model_id} prompt={choice} history={_history_count(messages)}"
         )
         try:
-            child = conv.fork(title, prompt_name, prompt_text, cut)
-            dbmod.db().c_insert_message.perform(
-                child.id, "user", text, None, dbmod.now_local(), None,
-            )
-            edited_id = dbmod.db().q_last_id.first_row().id
-            transport = getattr(quart.current_app, "http_transport", None)
-            result = await openrouter.complete(cfg, model_id, messages, transport=transport)
-            dbmod.db().c_insert_message.perform(
-                child.id, "assistant", result.text, model_id, dbmod.now_local(),
-                result.prompt_tokens,
-            )
-        except openrouter.MissingKey as e:
-            err = str(e)
-        except openrouter.OpenRouterError as e:
-            err = str(e)
-        except Exception:
-            err = "failed"
-            raise
-        finally:
-            if err:
-                conn.rollback()
-                _LOGGER.info(
-                    f"Edit rolled back conversation={conversation_id} message={message_id}"
+            with dbmod.transaction():
+                child = conv.fork(title, prompt_name, prompt_text, cut)
+                dbmod.db().c_insert_message.perform(
+                    child.id, "user", text, None, dbmod.now_local(), None,
                 )
-            else:
-                conn.commit()
-                _copy_tweak(conversation_id, child.id)
-                _LOGGER.info(f"Edit committed child={child.id}")
-        if err:
-            await quart.flash(err, "danger")
+                edited_id = dbmod.db().q_last_id.first_row().id
+                transport = getattr(quart.current_app, "http_transport", None)
+                result = await openrouter.complete(cfg, model_id, messages, transport=transport)
+                dbmod.db().c_insert_message.perform(
+                    child.id, "assistant", result.text, model_id, dbmod.now_local(),
+                    result.prompt_tokens,
+                )
+        except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+            await quart.flash(str(e), "danger")
             return _see_other(back)
+        _copy_tweak(conversation_id, child.id)
+        _LOGGER.info(f"Edit committed child={child.id}")
         return _see_other(f"/c/{child.id}?at={edited_id}")
