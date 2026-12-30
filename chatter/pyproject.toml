@@ -1,0 +1,26 @@
+[project]
+name = "chatter"
+version = "0"
+description = "Local chat server: Quart, ezt pages, SQLite, httpx to OpenRouter."
+requires-python = ">=3.12"
+dependencies = [
+    "quart>=0.19",
+    "PyYAML>=6.0.1",
+    "python-box>=7.4.1,<8",
+    "asfpy>=0.61",
+    "httpx>=0.27",
+    "ezt>=1.1,<2",
+]
+
+[tool.uv]
+# An application run in place, never built or installed.
+package = false
+
+[tool.ruff.lint]
+# An f-string in a log call is fine: building the string costs
+# microseconds against the milliseconds the write costs.
+ignore = ["G004"]
+
+[tool.ruff.lint.isort]
+# One import per line, as the code is written.
+force-single-line = true

@@ -1,15 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.12"
-# dependencies = [
-#   "quart>=0.19",
-#   "PyYAML>=6.0.1",
-#   "python-box>=7.4.1,<8",
-#   "asfpy>=0.61",
-#   "httpx>=0.27",
-#   "ezt>=1.1,<2",
-# ]
-# ///
+#!/usr/bin/env -S uv run
 """In-process checks. Does not bind a port."""
 
 from __future__ import annotations
@@ -28,26 +17,26 @@ from box import Box
 import chatter
 from chatter import compact
 from chatter import compact_page
+from chatter import conversation
 from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
 from chatter import prompts
-from chatter import conversation
 from chatter.conversation import Conversation
 
 
 def cfg():
-    return Box(dict(
-        http=dict(host="127.0.0.1", port=8765),
+    return Box(
+        http=Box(host="127.0.0.1", port=8765),
         sqlite="unused.db",
         secret_key="test-secret",
-        openrouter=dict(
+        openrouter=Box(
             api_key="sk-or-test",
             referer="http://127.0.0.1:8765",
             title="chatter",
         ),
         extraction_model="openai/gpt-4o-mini",
-        compaction=dict(
+        compaction=Box(
             raw_tail=30,
             l1_opening_replies=10,
             l1_range_replies=5,
@@ -55,10 +44,10 @@ def cfg():
             l2_range_digests=10,
         ),
         models=[
-            dict(id="openai/gpt-4o-mini", label="GPT-4o mini"),
-            dict(id="openai/gpt-4o", label="GPT-4o"),
+            Box(id="openai/gpt-4o-mini", label="GPT-4o mini"),
+            Box(id="openai/gpt-4o", label="GPT-4o"),
         ],
-    ))
+    )
 
 
 def test_validate():

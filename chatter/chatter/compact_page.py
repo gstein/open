@@ -14,7 +14,9 @@ from box import Box
 
 from chatter import APP
 from chatter.conversation import Conversation
-from chatter.pages import find_model, page_data, render_template
+from chatter.pages import find_model
+from chatter.pages import page_data
+from chatter.pages import render_template
 
 
 def _range_start(rows, i, first_id):
@@ -638,7 +640,7 @@ def _remaining(conv):
     """Both counts after a write, so the page can set both buttons."""
     l1_next = APP.compactor.next_l1_range(conv)
     l2_next = APP.compactor.next_l2_range(conv)
-    return dict(
+    return Box(
         l1_remaining=l1_next.remaining if l1_next else 0,
         l2_remaining=l2_next.remaining if l2_next else 0,
     )

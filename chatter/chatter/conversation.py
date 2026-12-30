@@ -9,7 +9,6 @@ from box import Box
 
 from chatter import db as dbmod
 
-
 _DIGEST_NOTE = (
     "JSON objects in earlier assistant messages are stored records of earlier turns. "
     "Your reply is prose. Never reply with a JSON object."
@@ -139,7 +138,7 @@ class Conversation:
             else:
                 cursor = dbmod.db().q_messages_through
                 cursor.perform(seg.conversation_id, seg.cut)
-            for row in cursor:
+            for row in cursor:  # noqa: UP028  yield from would forward close() to the shared cursor
                 yield row
 
     def walk(self):

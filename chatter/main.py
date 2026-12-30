@@ -1,15 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.12"
-# dependencies = [
-#   "quart>=0.19",
-#   "PyYAML>=6.0.1",
-#   "python-box>=7.4.1,<8",
-#   "asfpy>=0.61",
-#   "httpx>=0.27",
-#   "ezt>=1.1,<2",
-# ]
-# ///
+#!/usr/bin/env -S uv run
 """Chatter — local Quart chat server.
 
   cp config.yaml.example config.yaml   # then put the OpenRouter key in
@@ -24,7 +13,8 @@ import pathlib
 import yaml
 from box import Box
 
-from chatter import APP, configure
+from chatter import APP
+from chatter import configure
 
 _LOGGER = logging.getLogger(__name__)
 THIS_DIR = pathlib.Path(__file__).resolve().parent
@@ -33,7 +23,7 @@ DATE_FORMAT = "%Y-%m-%d %H:%M:%S%z"
 _cfg_path = THIS_DIR / "config.yaml"
 if not _cfg_path.is_file():
     raise SystemExit("Missing config.yaml next to main.py. Copy config.yaml.example and edit it.")
-CFG = Box(yaml.safe_load(open(_cfg_path)))
+CFG = Box(yaml.safe_load(_cfg_path.read_text()))
 
 
 def create_app():
