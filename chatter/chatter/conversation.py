@@ -353,94 +353,129 @@ class Conversation:
     def next_clump(self, raw_tail, opening_assistants, clump_assistants):
         """The next unfinished clump outside the raw tail, or None.
 
-        The opening clump is opening_assistants replies when no record
-        exists yet. Each later clump is clump_assistants. A short remainder
-        waits. The text null is done and is not a record. Nulls with no
-        record are left alone. This method does not call a model and does
-        not write the column.
+        Walk newest first. Past the tail, collect rows until the newest
+        row that is done: one anchoring an applicable record, or one inside
+        the range of a record anchored in the tail. The record anchored
+        there is the prior. The clump is the oldest clump_assistants
+        replies collected, opening_assistants when no record exists yet,
+        with the user lines among them. Fewer, and nothing is ready. A
+        record anchored in the tail already covers the rows under it, so
+        they are not compacted twice even though the request sends them
+        as written. This method does not call a model and does not write.
 
-        Returns Box(previous_record, exchanges, null_ids, record_id).
-        exchanges are the raw user lines and assistant replies of the block,
-        oldest first. null_ids are the assistant replies that will store
-        null. record_id stores the object. previous_record is None on the
-        opening.
+        Returns Box(previous_record, prior_id, first_id, record_id, folded,
+        exchanges, remaining). previous_record is the prior's body and
+        prior_id its row, both None on the opening. first_id through
+        record_id is the compressor's input. remaining counts the full
+        clumps the collected replies hold, this one included.
         """
         if opening_assistants < 1 or clump_assistants < 1:
             raise ValueError("clump sizes must be at least 1")
-        rows = list(self._rows_oldest_first())
-        cut = max(0, len(rows) - raw_tail)
-        start = None
-        for i in range(cut):
-            row = rows[i]
-            if row.role == "assistant" and not row.compact:
-                start = i
-                break
-        if start is None:
-            return None
-
         previous = None
-        saw_null = False
-        for row in reversed(rows[:start]):
-            if row.role != "assistant" or not row.compact:
+        cover_to = None
+        collected = []
+        for n, step in enumerate(self.walk()):
+            for anchor in (step.l2, step.l1):
+                if anchor is not None and (cover_to is None or anchor.first_id < cover_to):
+                    cover_to = anchor.first_id
+            if n < raw_tail:
                 continue
-            if row.compact == "null":
-                saw_null = True
-                continue
-            previous = row.compact
-            break
-        # A clump was left unfinished. Compacting past it would drop the missing object.
-        if previous is None and saw_null:
-            return None
-
-        size = opening_assistants if previous is None else clump_assistants
-        assistants = []
-        end = None
-        for i in range(start, cut):
-            row = rows[i]
-            if row.role != "assistant":
-                continue
-            if row.compact:
-                # A done reply before the clump is full. Do not skip ahead.
+            if step.l1 is not None or step.l2 is not None:
+                previous = step.l1
+                break
+            if cover_to is not None and step.row.id >= cover_to:
+                # Under a record anchored in the tail. Nothing newer is waiting.
                 return None
-            assistants.append(row)
-            end = i
-            if len(assistants) == size:
-                break
-        if len(assistants) < size:
+            collected.append(step.row)
+        collected.reverse()
+        replies = [i for i, row in enumerate(collected) if row.role == "assistant"]
+        size = clump_assistants if previous is not None else opening_assistants
+        if len(replies) < size:
             return None
-
-        exchange_start = start
-        for i in range(start - 1, -1, -1):
-            if rows[i].role == "assistant":
-                break
-            exchange_start = i
-        exchanges = [
-            Box(id=row.id, role=row.role, content=row.content)
-            for row in rows[exchange_start:end + 1]
-        ]
+        span = collected[:replies[size - 1] + 1]
+        assistants = [row for row in span if row.role == "assistant"]
         return Box(
-            previous_record=previous,
-            exchanges=exchanges,
-            null_ids=[row.id for row in assistants[:-1]],
+            previous_record=previous and previous.body,
+            prior_id=previous and previous.id,
+            first_id=span[0].id,
             record_id=assistants[-1].id,
+            folded=len(assistants),
+            exchanges=[Box(id=row.id, role=row.role, content=row.content) for row in span],
+            remaining=1 + (len(replies) - size) // clump_assistants,
         )
 
     def next_l2(self, raw_tail, l2_records):
         """The next unfinished L2 group outside the raw tail, or None.
 
-        A group is l2_records first-level records after the newest stored
-        anchor. A short remainder waits. A still-raw assistant inside the
-        span returns None, and a later group is not considered. This method
-        does not call a model and does not write the column.
+        Walk newest first. Past the tail, collect rows until the newest
+        row anchoring an applicable L2; that L2 is the prior. Among the
+        rows collected, a row anchoring an applicable L1 is a record, a
+        user line goes as written, and a reply folded into a record is
+        skipped. The group is the oldest l2_records records collected with
+        the user lines among them. Fewer, and nothing is ready. A reply
+        that is neither a record nor folded would sit raw inside the span;
+        the selection rules make that impossible, and met anyway nothing
+        is ready rather than a span with a hole. An L2 anchored in the
+        tail already covers the rows under it. This method does not call
+        a model and does not write.
 
-        Returns the first group from _l2_plan.
+        Returns Box(previous_l2, prior_id, first_id, anchor_id, exchanges,
+        gross_chars, remaining). previous_l2 is the prior's body and
+        prior_id its row, both None on the first span. exchanges are the
+        user lines and the records in order; gross_chars is their size,
+        which is what would leave the chat request. remaining counts the
+        full groups the collected records hold, this one included.
         """
-        rows = list(self._rows_oldest_first())
-        cut = max(0, len(rows) - raw_tail)
-        groups, _state = _l2_plan(rows, cut, l2_records)
-        if not groups:
+        if l2_records < 1:
+            raise ValueError("l2 size must be at least 1")
+        previous = None
+        l2_cover = None
+        l1_cover = None
+        collected = []
+        for n, step in enumerate(self.walk()):
+            if step.l1 is not None and (l1_cover is None or step.l1.first_id < l1_cover):
+                l1_cover = step.l1.first_id
+            if n < raw_tail:
+                if step.l2 is not None and (l2_cover is None or step.l2.first_id < l2_cover):
+                    l2_cover = step.l2.first_id
+                continue
+            if step.l2 is not None:
+                previous = step.l2
+                break
+            if l2_cover is not None and step.row.id >= l2_cover:
+                # Under an L2 anchored in the tail. Nothing newer is waiting.
+                return None
+            if step.l1 is not None:
+                collected.append(Box(row=step.row, record=step.l1))
+            elif step.row.role == "assistant" and l1_cover is not None and step.row.id >= l1_cover:
+                continue
+            else:
+                collected.append(Box(row=step.row, record=None))
+        collected.reverse()
+        records = [i for i, item in enumerate(collected) if item.record is not None]
+        if len(records) < l2_records:
             return None
-        return groups[0]
+        span = collected[:records[l2_records - 1] + 1]
+        if any(item.record is None and item.row.role == "assistant" for item in span):
+            return None
+        exchanges = []
+        gross = 0
+        for item in span:
+            if item.record is not None:
+                exchanges.append(Box(id=item.row.id, role="assistant", content=item.record.body))
+                gross += len(item.record.body)
+            else:
+                exchanges.append(Box(id=item.row.id, role="user", content=item.row.content))
+                gross += len(item.row.content)
+        return Box(
+            previous_l2=previous and previous.body,
+            prior_id=previous and previous.id,
+            first_id=span[0].row.id,
+            anchor_id=span[-1].row.id,
+            exchanges=exchanges,
+            gross_chars=gross,
+            remaining=len(records) // l2_records,
+        )
 
     def fork(self, title, prompt_name, prompt_text, cut):
         """A child conversation. Messages stay where they were written."""

@@ -89,12 +89,13 @@ def _failure_text(exc):
 
 
 async def complete(cfg, model: str, messages: list[dict], *, json_object=False, transport=None) -> Box:
-    """POST messages to OpenRouter. Returns Box(text, model, prompt_tokens).
+    """POST messages to OpenRouter. Returns Box(text, model, prompt_tokens, completion_tokens).
 
     json_object asks the model for one JSON object, via response_format
     type json_object. The reply stays the raw content string. Chat,
-    regenerate, and extract leave the flag off. prompt_tokens is the usage
-    count from this response, or None when the response has none. transport
+    regenerate, and extract leave the flag off. prompt_tokens and
+    completion_tokens are the usage counts from this response, or None
+    when the response lacks them. transport
     is an httpx transport. Tests pass a MockTransport. Left None, httpx
     opens the network. HTTP failures are raised as OpenRouterError.
     """
@@ -138,5 +139,11 @@ async def complete(cfg, model: str, messages: list[dict], *, json_object=False, 
     prompt_tokens = usage.get("prompt_tokens")
     if prompt_tokens is not None:
         prompt_tokens = int(prompt_tokens)
+    completion_tokens = usage.get("completion_tokens")
+    if completion_tokens is not None:
+        completion_tokens = int(completion_tokens)
     _LOGGER.info(f"OpenRouter model={real_model} prompt_tokens={prompt_tokens}")
-    return Box(text=content, model=real_model, prompt_tokens=prompt_tokens)
+    return Box(
+        text=content, model=real_model, prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )

@@ -110,6 +110,22 @@ def _compaction(level, first_id, last_id, body, prior_id=None, run_in=None):
     ).id
 
 
+def _stored(conversation_id):
+    """The compactions anchored in this conversation, keyed by (level, last_id)."""
+    dbmod.db().q_compactions.perform()
+    return {
+        (row.level, row.last_id): row
+        for row in dbmod.db().q_compactions.fetchall()
+        if row.last_conversation_id == conversation_id
+    }
+
+
+def _prompt_text(prompt_id):
+    return dbmod.db().conn.execute(
+        "SELECT name, sha256, text FROM prompt_texts WHERE id = ?", (prompt_id,),
+    ).fetchone()
+
+
 def test_collectors():
     """Display stays raw. Completion uses a compaction only outside the tail."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -123,15 +139,11 @@ def test_collectors():
             _insert(conv.id, "user", "u3"),
             _insert(conv.id, "assistant", "a3", "m"),
         ]
-        # The columns still drive next_clump. The table drives the request.
-        dbmod.db().c_set_compact.perform("RECORD1", ids[1])
-        dbmod.db().c_set_compact.perform("RECORD3", ids[5])
-        _compaction(1, ids[0], ids[1], "RECORD1")
+        record1 = _compaction(1, ids[0], ids[1], "RECORD1")
         _compaction(1, ids[4], ids[5], "RECORD3")
 
         shown = list(conv.display_messages())
         assert [row.content for row in shown] == ["u1", "a1", "u2", "a2", "u3", "a3"]
-        assert shown[1].compact == "RECORD1"
 
         sent = conv.completion_messages("u4", raw_tail=2)
         assert sent == [
@@ -168,14 +180,17 @@ def test_collectors():
 
         target = conv.next_clump(2, 1, 1)
         assert target.record_id == ids[3]
-        assert target.null_ids == []
+        assert target.first_id == ids[2]
+        assert target.folded == 1
+        assert target.remaining == 1
+        assert target.prior_id == record1
         assert target.previous_record == "RECORD1"
         assert [(row.role, row.content) for row in target.exchanges] == [
             ("user", "u2"),
             ("assistant", "a2"),
         ]
 
-        dbmod.db().c_set_compact.perform("RECORD2", ids[3])
+        _compaction(1, ids[2], ids[3], "RECORD2", prior_id=record1)
         assert conv.next_clump(2, 1, 1) is None
 
         child = conv.fork("Child", "Terse", "Be brief.", ids[1])
@@ -190,12 +205,14 @@ def test_collectors():
         ]
 
         first = Conversation.create("Bare", "Helpful", "Be helpful.")
-        _insert(first.id, "user", "u1")
+        first_user = _insert(first.id, "user", "u1")
         first_reply = _insert(first.id, "assistant", "a1", "m")
         _insert(first.id, "user", "u2")
         opening = first.next_clump(0, 1, 1)
         assert opening.record_id == first_reply
-        assert opening.null_ids == []
+        assert opening.first_id == first_user
+        assert opening.folded == 1
+        assert opening.prior_id is None
         assert opening.previous_record is None
         assert [(row.role, row.content) for row in opening.exchanges] == [
             ("user", "u1"),
@@ -327,7 +344,10 @@ def test_clumps():
         assert conv.next_clump(2, 10, 5) is None
         clump = conv.next_clump(2, 2, 2)
         assert clump.previous_record is None
-        assert clump.null_ids == [reply_ids[0]]
+        assert clump.prior_id is None
+        assert clump.first_id == ids[0]
+        assert clump.folded == 2
+        assert clump.remaining == 2
         assert clump.record_id == reply_ids[1]
         assert [(row.role, row.content) for row in clump.exchanges] == [
             ("user", "u1"),
@@ -336,9 +356,7 @@ def test_clumps():
             ("assistant", "a2"),
         ]
 
-        dbmod.db().c_set_compact.perform("null", reply_ids[0])
-        dbmod.db().c_set_compact.perform("OBJECT", reply_ids[1])
-        _compaction(1, ids[0], reply_ids[1], "OBJECT")
+        obj = _compaction(1, ids[0], reply_ids[1], "OBJECT")
         assert [row.content for row in conv.display_messages()][:2] == ["u1", "a1"]
         sent = conv.completion_messages("u6", raw_tail=2)
         assert sent == [
@@ -357,7 +375,10 @@ def test_clumps():
 
         nxt = conv.next_clump(2, 2, 2)
         assert nxt.previous_record == "OBJECT"
-        assert nxt.null_ids == [reply_ids[2]]
+        assert nxt.prior_id == obj
+        assert nxt.first_id == ids[4]
+        assert nxt.folded == 2
+        assert nxt.remaining == 1
         assert nxt.record_id == reply_ids[3]
         assert [(row.role, row.content) for row in nxt.exchanges] == [
             ("user", "u3"),
@@ -366,12 +387,11 @@ def test_clumps():
             ("assistant", "a4"),
         ]
 
-        # A done reply inside the next span stops the collector.
-        dbmod.db().c_set_compact.perform("OBJECT2", reply_ids[3])
+        # A record anchored inside the next span stops the collector.
+        _compaction(1, ids[6], reply_ids[3], "OBJECT2", prior_id=obj)
         assert conv.next_clump(2, 2, 2) is None
 
         # The tail stays raw even when a compaction is anchored inside it.
-        dbmod.db().c_set_compact.perform("null", reply_ids[4])
         _compaction(1, ids[8], reply_ids[4], "TAILOBJ")
         tailed = conv.completion_messages("u6", raw_tail=2)
         assert tailed[-3:] == [
@@ -384,13 +404,19 @@ def test_clumps():
             {"role": "user", "content": "u6"},
         ]
 
+        # Three replies and a clump of two: one full clump, the third waits.
         half = Conversation.create("Half", "Helpful", "Be helpful.")
-        _insert(half.id, "user", "u1")
-        half_reply = _insert(half.id, "assistant", "a1", "m")
-        _insert(half.id, "user", "u2")
-        _insert(half.id, "assistant", "a2", "m")
-        dbmod.db().c_set_compact.perform("null", half_reply)
-        assert half.next_clump(0, 2, 2) is None
+        half_ids = []
+        for n in range(1, 4):
+            half_ids.append(_insert(half.id, "user", f"u{n}"))
+            half_ids.append(_insert(half.id, "assistant", f"a{n}", "m"))
+        one = half.next_clump(0, 2, 2)
+        assert one.record_id == half_ids[3]
+        assert one.remaining == 1
+        # A record anchored in the tail covers the rows under it. With a
+        # tail of one row, u3 sits under that anchor: nothing newer waits.
+        _compaction(1, half_ids[4], half_ids[5], "TAIL")
+        assert half.next_clump(1, 2, 2) is None
 
 
 class Capture:
@@ -883,7 +909,7 @@ def test_compaction_report():
     with tempfile.TemporaryDirectory() as tmp:
         dbmod.open_db(Path(tmp) / "chats.db")
         conv = Conversation.create("Chat", "Helpful", "P")
-        _insert(conv.id, "user", "UU")
+        uu = _insert(conv.id, "user", "UU")
         first = _insert(conv.id, "assistant", "AAAA", "m")
         _insert(conv.id, "user", "U")
         _insert(conv.id, "assistant", "BB", "m", 10)
@@ -899,7 +925,9 @@ def test_compaction_report():
         assert report.next_record_id == first
         assert conv.next_clump(2, 1, 1).record_id == first
 
+        # The columns still drive the report. The table drives next_clump.
         dbmod.db().c_set_compact.perform("RR", first)
+        _compaction(1, uu, first, "RR")
         done = compact_page.compaction_report(conv, 2, 1, 1)
         assert done.state == "done"
         assert done.gathered_chars == 1 + 2 + 2 + 1 + 2
@@ -930,14 +958,14 @@ def test_compaction_report():
         _insert(blocked.id, "assistant", "BB", "m")
         dbmod.db().c_set_compact.perform("null", folded)
         assert compact_page.compaction_report(blocked, 0, 2, 2).state == "blocked"
-        assert blocked.next_clump(0, 2, 2) is None
 
         hole = Conversation.create("Hole", "Helpful", "P")
         _insert(hole.id, "user", "U")
         _insert(hole.id, "assistant", "AA", "m")
-        _insert(hole.id, "user", "U")
+        hole_user = _insert(hole.id, "user", "U")
         later = _insert(hole.id, "assistant", "BB", "m")
         dbmod.db().c_set_compact.perform("RR", later)
+        _compaction(1, hole_user, later, "RR")
         assert compact_page.compaction_report(hole, 0, 2, 2).state == "hole"
         assert hole.next_clump(0, 2, 2) is None
 
@@ -1056,9 +1084,7 @@ async def test_compaction_button():
             assert "No full clump is ready, so this page has nothing to run." in short_html
 
             done, reply_ids = _measured_log(10, 40)
-            for reply_id in reply_ids[:-1]:
-                dbmod.db().c_set_compact.perform("null", reply_id)
-            dbmod.db().c_set_compact.perform("OBJECT", reply_ids[-1])
+            _compaction(1, reply_ids[0] - 1, reply_ids[-1], "OBJECT")
             assert "/do-compact" not in await page(done.id)
 
             app.cfg.models[0].working_tokens = None
@@ -1081,7 +1107,7 @@ async def test_do_compact():
         return httpx.Response(200, json={
             "model": "m",
             "choices": [{"message": {"role": "assistant", "content": reply}}],
-            "usage": {"prompt_tokens": 99},
+            "usage": {"prompt_tokens": 99, "completion_tokens": 12},
         })
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1142,13 +1168,25 @@ async def test_do_compact():
                 {"role": "user", "content": "u2"},
                 {"role": "assistant", "content": "a2"},
             ]
-            stored = _message_rows(conv.id)
-            assert stored[reply_ids[0]].compact == "null"
-            assert stored[reply_ids[1]].compact == first_text
-            assert stored[reply_ids[0]].prompt_tokens == 7
-            assert stored[reply_ids[1]].prompt_tokens is None
-            assert stored[reply_ids[0]].content == "a1"
-            assert stored[ids[0]].compact is None
+            rows = _message_rows(conv.id)
+            assert rows[reply_ids[0]].prompt_tokens == 7
+            assert rows[reply_ids[1]].prompt_tokens is None
+            assert rows[reply_ids[0]].content == "a1"
+            stored = _stored(conv.id)
+            assert list(stored) == [(1, reply_ids[1])]
+            first = stored[1, reply_ids[1]]
+            assert first.first_id == ids[0]
+            assert first.prior_id is None
+            assert first.body == first_text
+            assert first.model_requested == "~x-ai/grok-latest"
+            assert first.model == "m"
+            assert first.prompt_tokens == 99
+            assert first.completion_tokens == 12
+            assert first.duration_ms >= 0
+            assert first.run_in == conv.id
+            prompt_row = _prompt_text(first.prompt_id)
+            assert prompt_row.name == "_compress.md"
+            assert prompt_row.text == "You compact one block."
 
             continued = await client.post("/do-compact", form={"conversation_id": conv.id})
             assert continued.status_code == 200
@@ -1160,10 +1198,14 @@ async def test_do_compact():
             assert later["previous_record"]["clock"] == "evening"
             assert list(later) == ["previous_record", "exchanges"]
             assert later["exchanges"][0] == {"role": "user", "content": "u3"}
-            stored = _message_rows(conv.id)
-            assert stored[reply_ids[2]].compact == "null"
-            assert stored[reply_ids[3]].compact == second_text
-            assert stored[reply_ids[0]].prompt_tokens == 7
+            stored = _stored(conv.id)
+            assert sorted(stored) == [(1, reply_ids[1]), (1, reply_ids[3])]
+            second = stored[1, reply_ids[3]]
+            assert second.first_id == ids[4]
+            assert second.prior_id == first.id
+            assert second.body == second_text
+            assert second.prompt_id == first.prompt_id
+            assert _message_rows(conv.id)[reply_ids[0]].prompt_tokens == 7
 
             bad = Conversation.create("Bad", "Helpful", "Be helpful.")
             _insert(bad.id, "user", "u1")
@@ -1174,10 +1216,8 @@ async def test_do_compact():
             rejected = await client.post("/do-compact", form={"conversation_id": bad.id})
             assert rejected.status_code == 200
             assert await rejected.get_json() == {"record_id": bad_record, "reason": "not JSON"}
-            bad_rows = _message_rows(bad.id)
-            assert bad_rows[bad_first].compact is None
-            assert bad_rows[bad_record].compact is None
-            assert bad_rows[bad_first].prompt_tokens == 7
+            assert _stored(bad.id) == {}
+            assert _message_rows(bad.id)[bad_first].prompt_tokens == 7
 
             held = Conversation.create("Held", "Helpful", "Be helpful.")
             _insert(held.id, "user", "u1")
@@ -1190,8 +1230,7 @@ async def test_do_compact():
             assert busy.status_code == 409
             assert await busy.get_json() == {"reason": "already running"}
             assert len(seen) == calls
-            for row in _message_rows(held.id).values():
-                assert row.compact is None
+            assert _stored(held.id) == {}
 
 
 def test_l2_gather():
@@ -1204,13 +1243,18 @@ def test_l2_gather():
             ids.append(_insert(conv.id, "user", f"u{n}"))
             ids.append(_insert(conv.id, "assistant", f"a{n}", "m"))
         reply = ids[1::2]
+        # The columns still drive the report. The table drives the request and next_l2.
         for n, reply_id in enumerate(reply, start=1):
             dbmod.db().c_set_compact.perform(f"R{n}", reply_id)
             _compaction(1, ids[2 * (n - 1)], reply_id, f"R{n}")
 
         waiting = conv.next_l2(0, 2)
         assert waiting.anchor_id == reply[1]
+        assert waiting.first_id == ids[0]
+        assert waiting.prior_id is None
         assert waiting.previous_l2 is None
+        assert waiting.gross_chars == 8
+        assert waiting.remaining == 2
         assert [(row.role, row.content) for row in waiting.exchanges] == [
             ("user", "u1"),
             ("assistant", "R1"),
@@ -1240,7 +1284,10 @@ def test_l2_gather():
 
         nxt = conv.next_l2(0, 2)
         assert nxt.anchor_id == reply[3]
+        assert nxt.first_id == ids[4]
+        assert nxt.prior_id == span_id
         assert nxt.previous_l2 == "SPAN"
+        assert nxt.remaining == 1
         assert [(row.role, row.content) for row in nxt.exchanges] == [
             ("user", "u3"),
             ("assistant", "R3"),
@@ -1285,6 +1332,9 @@ def test_l2_gather():
         dbmod.db().c_set_compact.perform("R1", first)
         dbmod.db().c_set_compact.perform("R3", third)
         dbmod.db().c_set_compact.perform("R4", fourth)
+        _compaction(1, first - 1, first, "R1")
+        _compaction(1, third - 1, third, "R3")
+        _compaction(1, fourth - 1, fourth, "R4")
         assert hole.next_l2(0, 2) is None
         assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_state == "hole"
         assert compact_page.compaction_report(hole, 0, 1, 1, 2).l2_available_chars == 0
@@ -1295,9 +1345,6 @@ def test_l2_gather():
         outside = _insert(tailed.id, "assistant", "a1", "m")
         _insert(tailed.id, "user", "u2")
         inside = _insert(tailed.id, "assistant", "a2", "m")
-        dbmod.db().c_set_compact.perform("R1", outside)
-        dbmod.db().c_set_compact.perform("R2", inside)
-        dbmod.db().c_set_l2.perform("TAIL", inside)
         first_user = outside - 1
         _compaction(1, first_user, outside, "R1")
         _compaction(1, inside - 1, inside, "R2")
@@ -1311,7 +1358,6 @@ def test_l2_gather():
             {"role": "assistant", "content": "a2"},
             {"role": "user", "content": "next"},
         ]
-        dbmod.db().c_set_l2.perform("OLD", outside)
         _compaction(2, first_user, outside, "OLD")
         assert tailed.completion_messages("next", raw_tail=2) == [
             {"role": "system", "content": "P"},
@@ -1339,7 +1385,7 @@ async def test_do_l2():
         return httpx.Response(200, json={
             "model": "m",
             "choices": [{"message": {"role": "assistant", "content": reply}}],
-            "usage": {"prompt_tokens": 99},
+            "usage": {"prompt_tokens": 99, "completion_tokens": 12},
         })
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1357,9 +1403,9 @@ async def test_do_l2():
             assert missing.status_code == 404
 
             short = Conversation.create("Short", "Helpful", "Be helpful.")
-            _insert(short.id, "user", "u1")
+            short_user = _insert(short.id, "user", "u1")
             only = _insert(short.id, "assistant", "a1", "m", 7)
-            dbmod.db().c_set_compact.perform(_record(), only)
+            _compaction(1, short_user, only, _record())
             waiting = await client.post("/do-l2-compact", form={"conversation_id": short.id})
             assert waiting.status_code == 200
             assert await waiting.get_json() == {"reason": "nothing waiting"}
@@ -1374,8 +1420,10 @@ async def test_do_l2():
                 ))
             reply_ids = ids[1::2]
             stored_record = _record()
-            for reply_id in reply_ids:
+            # The columns still drive the dashboard. The table drives the request and next_l2.
+            for n, reply_id in enumerate(reply_ids):
                 dbmod.db().c_set_compact.perform(stored_record, reply_id)
+                _compaction(1, ids[2 * n], reply_id, stored_record)
             page = await client.get(f"/c/{conv.id}")
             html = await page.get_data(as_text=True)
             assert ">Compact</a>" in html
@@ -1417,13 +1465,23 @@ async def test_do_l2():
             assert "previous_l2" not in user_body
             assert user_body["span"][0] == {"role": "user", "content": "u1"}
             assert user_body["span"][1]["record"]["where"] == "kitchen"
-            stored = _message_rows(conv.id)
-            assert stored[reply_ids[1]].l2 == first_text
-            assert stored[reply_ids[0]].l2 is None
-            assert stored[reply_ids[1]].compact == stored_record
-            assert stored[reply_ids[1]].content == "a2"
-            assert stored[reply_ids[3]].prompt_tokens == 7
-            assert stored[reply_ids[1]].prompt_tokens is None
+            rows = _message_rows(conv.id)
+            assert rows[reply_ids[1]].content == "a2"
+            assert rows[reply_ids[3]].prompt_tokens == 7
+            assert rows[reply_ids[1]].prompt_tokens is None
+            stored = _stored(conv.id)
+            assert (2, reply_ids[0]) not in stored
+            first_span = stored[2, reply_ids[1]]
+            assert first_span.first_id == ids[0]
+            assert first_span.prior_id is None
+            assert first_span.body == first_text
+            assert first_span.model_requested == "~x-ai/grok-latest"
+            assert first_span.model == "m"
+            assert first_span.prompt_tokens == 99
+            assert first_span.completion_tokens == 12
+            assert first_span.run_in == conv.id
+            assert _prompt_text(first_span.prompt_id).name == "_L2_compress.md"
+            assert stored[1, reply_ids[1]].body == stored_record
 
             continued = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
             assert continued.status_code == 200
@@ -1433,31 +1491,28 @@ async def test_do_l2():
             later = json.loads(seen[1]["messages"][1]["content"])
             assert later["previous_l2"]["where"] == "kitchen"
             assert list(later) == ["previous_l2", "span"]
-            stored = _message_rows(conv.id)
-            assert stored[reply_ids[3]].l2 == second_text
-            assert stored[reply_ids[1]].l2 == first_text
-            assert stored[reply_ids[3]].compact == stored_record
-
-            shown = await (await client.get(f"/c/{conv.id}/compact")).get_data(as_text=True)
-            assert "L2 spans" in shown
-            assert f">{reply_ids[3]}<" in shown
-            assert ">yes<" in shown
+            stored = _stored(conv.id)
+            second_span = stored[2, reply_ids[3]]
+            assert second_span.first_id == ids[4]
+            assert second_span.prior_id == first_span.id
+            assert second_span.body == second_text
+            assert second_span.prompt_id == first_span.prompt_id
+            assert stored[2, reply_ids[1]].body == first_text
+            assert stored[1, reply_ids[3]].body == stored_record
 
             bad = Conversation.create("Bad", "Helpful", "Be helpful.")
             _insert(bad.id, "user", "u1")
             bad_first = _insert(bad.id, "assistant", "a1", "m", 7)
             _insert(bad.id, "user", "u2")
             bad_anchor = _insert(bad.id, "assistant", "a2", "m")
-            dbmod.db().c_set_compact.perform(stored_record, bad_first)
-            dbmod.db().c_set_compact.perform(stored_record, bad_anchor)
+            _compaction(1, bad_first - 1, bad_first, stored_record)
+            _compaction(1, bad_anchor - 1, bad_anchor, stored_record)
             replies.append("nope")
             rejected = await client.post("/do-l2-compact", form={"conversation_id": bad.id})
             assert rejected.status_code == 200
             assert await rejected.get_json() == {"anchor_id": bad_anchor, "reason": "not JSON"}
-            bad_rows = _message_rows(bad.id)
-            assert bad_rows[bad_anchor].l2 is None
-            assert bad_rows[bad_first].compact == stored_record
-            assert bad_rows[bad_first].prompt_tokens == 7
+            assert sorted(_stored(bad.id)) == [(1, bad_first), (1, bad_anchor)]
+            assert _message_rows(bad.id)[bad_first].prompt_tokens == 7
 
             prompt.unlink()
             bare = Conversation.create("Bare", "Helpful", "Be helpful.")
@@ -1465,8 +1520,8 @@ async def test_do_l2():
             bare_first = _insert(bare.id, "assistant", "a1", "m")
             _insert(bare.id, "user", "u2")
             bare_anchor = _insert(bare.id, "assistant", "a2", "m")
-            dbmod.db().c_set_compact.perform(stored_record, bare_first)
-            dbmod.db().c_set_compact.perform(stored_record, bare_anchor)
+            _compaction(1, bare_first - 1, bare_first, stored_record)
+            _compaction(1, bare_anchor - 1, bare_anchor, stored_record)
             calls = len(seen)
             gone = await client.post("/do-l2-compact", form={"conversation_id": bare.id})
             assert gone.status_code == 200
@@ -1474,22 +1529,22 @@ async def test_do_l2():
             assert gone_body["anchor_id"] == bare_anchor
             assert "_L2_compress.md" in gone_body["reason"]
             assert len(seen) == calls
-            assert _message_rows(bare.id)[bare_anchor].l2 is None
+            assert (2, bare_anchor) not in _stored(bare.id)
 
             held = Conversation.create("Held", "Helpful", "Be helpful.")
             _insert(held.id, "user", "u1")
             held_first = _insert(held.id, "assistant", "a1", "m")
             _insert(held.id, "user", "u2")
             held_anchor = _insert(held.id, "assistant", "a2", "m")
-            dbmod.db().c_set_compact.perform(stored_record, held_first)
-            dbmod.db().c_set_compact.perform(stored_record, held_anchor)
+            _compaction(1, held_first - 1, held_first, stored_record)
+            _compaction(1, held_anchor - 1, held_anchor, stored_record)
             app.compacting.add(held.id)
             busy = await client.post("/do-l2-compact", form={"conversation_id": held.id})
             assert busy.status_code == 409
             assert await busy.get_json() == {"reason": "already running"}
             also = await client.post("/do-compact", form={"conversation_id": held.id})
             assert also.status_code == 409
-            assert _message_rows(held.id)[held_anchor].l2 is None
+            assert (2, held_anchor) not in _stored(held.id)
 
 
 async def test_edit():

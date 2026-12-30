@@ -567,17 +567,11 @@ def render_page(conv):
 
 def _remaining(conv):
     """Both counts after a write, so the page can set both buttons."""
-    compactor = APP.compactor
-    report = compaction_report(
-        Conversation.load(conv.id),
-        compactor.raw_tail,
-        compactor.opening_assistants,
-        compactor.clump_assistants,
-        compactor.l2_records,
-    )
+    clump = APP.compactor.next_clump(conv)
+    group = APP.compactor.next_l2(conv)
     return dict(
-        clumps_remaining=report.clumps_remaining,
-        spans_remaining=report.l2_groups_remaining,
+        clumps_remaining=clump.remaining if clump else 0,
+        spans_remaining=group.remaining if group else 0,
     )
 
 

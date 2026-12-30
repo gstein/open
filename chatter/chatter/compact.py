@@ -10,6 +10,7 @@ cleaner object.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -65,13 +66,32 @@ class Compactor:
         """The L2 span a run would take next, or None."""
         return conv.next_l2(self.raw_tail, self.l2_records)
 
+    def _prompt_id(self, name, text):
+        """The prompt_texts row for this text as it was sent, stored once per version."""
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        dbmod.db().c_insert_prompt_text.perform(name, digest, text)
+        return dbmod.db().q_prompt_text_id.first_row(name, digest).id
+
+    def _store(self, conv, level, first_id, last_id, prior_id, body, prompt_name, system, result, started):
+        """Insert one compaction row and return its id and the elapsed seconds."""
+        elapsed = time.perf_counter() - started
+        with dbmod.transaction():
+            prompt_id = self._prompt_id(prompt_name, system)
+            row = dbmod.db().c_insert_compaction.first_row(
+                level, first_id, last_id, prior_id, body, prompt_id, self.model,
+                result.model, result.prompt_tokens, result.completion_tokens,
+                round(elapsed * 1000), conv.id, dbmod.now_local(),
+            )
+        return row.id, round(elapsed, 3)
+
     async def run_clump(self, conv):
         """Compact one clump. The model call stays outside the write transaction.
 
-        Returns Box(record_id, folded, duration, saved_tokens), or
-        Box(reason) with record_id when a clump was chosen but not stored.
-        saved_tokens is an estimate at four characters per token, negative
-        when the record is larger than the replies it replaced.
+        Returns Box(record_id, compaction_id, folded, duration, saved_tokens),
+        or Box(reason) with record_id when a clump was chosen but not
+        stored. duration is the model call in seconds. saved_tokens is an
+        estimate at four characters per token, negative when the record is
+        larger than the replies it replaced.
         """
         clump = self.next_clump(conv)
         if clump is None:
@@ -92,24 +112,23 @@ class Compactor:
             )
         except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
             return Box(record_id=clump.record_id, reason=str(e))
-        duration = round(time.perf_counter() - started, 3)
         accepted = accept_record(result.text)
         if "reason" in accepted:
             return Box(record_id=clump.record_id, reason=accepted.reason)
-        with dbmod.transaction():
-            for message_id in clump.null_ids:
-                dbmod.db().c_set_compact.perform("null", message_id)
-            dbmod.db().c_set_compact.perform(accepted.text, clump.record_id)
-        folded = len(clump.null_ids) + 1
+        compaction_id, duration = self._store(
+            conv, 1, clump.first_id, clump.record_id, clump.prior_id, accepted.text,
+            "_compress.md", system, result, started,
+        )
         original = sum(len(row.content) for row in clump.exchanges if row.role == "assistant")
         saved_tokens = round((original - len(accepted.text)) / 4)
         _LOGGER.info(
             f"Compact committed conversation={conv.id} record={clump.record_id} "
-            f"folded={folded} saved_tokens={saved_tokens}"
+            f"compaction={compaction_id} folded={clump.folded} saved_tokens={saved_tokens}"
         )
         return Box(
             record_id=clump.record_id,
-            folded=folded,
+            compaction_id=compaction_id,
+            folded=clump.folded,
             duration=duration,
             saved_tokens=saved_tokens,
         )
@@ -117,8 +136,8 @@ class Compactor:
     async def run_l2(self, conv):
         """Compact one L2 span. The model call stays outside the write transaction.
 
-        Returns Box(anchor_id, duration, saved_tokens), or Box(reason) with
-        anchor_id when a span was chosen but not stored.
+        Returns Box(anchor_id, compaction_id, duration, saved_tokens), or
+        Box(reason) with anchor_id when a span was chosen but not stored.
         """
         group = self.next_l2(conv)
         if group is None:
@@ -139,18 +158,24 @@ class Compactor:
             )
         except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
             return Box(anchor_id=group.anchor_id, reason=str(e))
-        duration = round(time.perf_counter() - started, 3)
         accepted = accept_l2(result.text)
         if "reason" in accepted:
             return Box(anchor_id=group.anchor_id, reason=accepted.reason)
-        with dbmod.transaction():
-            dbmod.db().c_set_l2.perform(accepted.text, group.anchor_id)
+        compaction_id, duration = self._store(
+            conv, 2, group.first_id, group.anchor_id, group.prior_id, accepted.text,
+            "_L2_compress.md", system, result, started,
+        )
         saved_tokens = round((group.gross_chars - len(accepted.text)) / 4)
         _LOGGER.info(
             f"L2 committed conversation={conv.id} anchor={group.anchor_id} "
-            f"saved_tokens={saved_tokens}"
+            f"compaction={compaction_id} saved_tokens={saved_tokens}"
         )
-        return Box(anchor_id=group.anchor_id, duration=duration, saved_tokens=saved_tokens)
+        return Box(
+            anchor_id=group.anchor_id,
+            compaction_id=compaction_id,
+            duration=duration,
+            saved_tokens=saved_tokens,
+        )
 
 
 def clump_messages(system_text, clump):
