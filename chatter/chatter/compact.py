@@ -1,15 +1,156 @@
-"""One compaction clump, or one L2 span: the request, and the check of the reply.
+"""Compaction: the request to the compressor, the check of its reply, and the run.
 
-Nothing here calls a model or writes a message row. The text is the LLM's
-reply. A reply that fails the shape check is not rewritten into a
+The Compactor carries the configured sizes, the model alias, the prompts
+directory and the HTTP transport, and runs one clump or one L2 span end
+to end: choose it, build the request, call the model, check the reply,
+store it. The functions after it are the pure parts and have no side
+effects. A reply that fails the shape check is not rewritten into a
 cleaner object.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import time
 
 from box import Box
+
+from chatter import db as dbmod
+from chatter import openrouter
+from chatter import prompts
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class Compactor:
+    """Compaction as configured. One per process, built by chatter.configure.
+
+    The sizes read cfg.compaction on each use, so a change there takes
+    effect on the next call. prompts_dir holds _compress.md and
+    _L2_compress.md. transport is an httpx transport for tests, or None
+    for the network.
+    """
+
+    def __init__(self, cfg, prompts_dir, transport=None):
+        self.cfg = cfg
+        self.prompts_dir = prompts_dir
+        self.transport = transport
+
+    @property
+    def raw_tail(self):
+        return int(self.cfg.compaction.raw_messages)
+
+    @property
+    def opening_assistants(self):
+        return int(self.cfg.compaction.opening_assistants)
+
+    @property
+    def clump_assistants(self):
+        return int(self.cfg.compaction.clump_assistants)
+
+    @property
+    def l2_records(self):
+        return int(self.cfg.compaction.l2_records)
+
+    @property
+    def model(self):
+        return str(self.cfg.compaction.model).strip()
+
+    def next_clump(self, conv):
+        """The clump a run would take next, or None."""
+        return conv.next_clump(self.raw_tail, self.opening_assistants, self.clump_assistants)
+
+    def next_l2(self, conv):
+        """The L2 span a run would take next, or None."""
+        return conv.next_l2(self.raw_tail, self.l2_records)
+
+    async def run_clump(self, conv):
+        """Compact one clump. The model call stays outside the write transaction.
+
+        Returns Box(record_id, folded, duration, saved_tokens), or
+        Box(reason) with record_id when a clump was chosen but not stored.
+        saved_tokens is an estimate at four characters per token, negative
+        when the record is larger than the replies it replaced.
+        """
+        clump = self.next_clump(conv)
+        if clump is None:
+            return Box(reason="nothing waiting")
+        try:
+            system = prompts.load_named(self.prompts_dir, "_compress.md")
+        except prompts.OperatorPromptError as e:
+            return Box(record_id=clump.record_id, reason=str(e))
+        messages = clump_messages(system, clump)
+        _LOGGER.info(
+            f"Compact conversation={conv.id} record={clump.record_id} model={self.model} "
+            f"exchanges={len(clump.exchanges)}"
+        )
+        started = time.perf_counter()
+        try:
+            result = await openrouter.complete(
+                self.cfg, self.model, messages, json_object=True, transport=self.transport,
+            )
+        except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+            return Box(record_id=clump.record_id, reason=str(e))
+        duration = round(time.perf_counter() - started, 3)
+        accepted = accept_record(result.text)
+        if "reason" in accepted:
+            return Box(record_id=clump.record_id, reason=accepted.reason)
+        with dbmod.transaction():
+            for message_id in clump.null_ids:
+                dbmod.db().c_set_compact.perform("null", message_id)
+            dbmod.db().c_set_compact.perform(accepted.text, clump.record_id)
+        folded = len(clump.null_ids) + 1
+        original = sum(len(row.content) for row in clump.exchanges if row.role == "assistant")
+        saved_tokens = round((original - len(accepted.text)) / 4)
+        _LOGGER.info(
+            f"Compact committed conversation={conv.id} record={clump.record_id} "
+            f"folded={folded} saved_tokens={saved_tokens}"
+        )
+        return Box(
+            record_id=clump.record_id,
+            folded=folded,
+            duration=duration,
+            saved_tokens=saved_tokens,
+        )
+
+    async def run_l2(self, conv):
+        """Compact one L2 span. The model call stays outside the write transaction.
+
+        Returns Box(anchor_id, duration, saved_tokens), or Box(reason) with
+        anchor_id when a span was chosen but not stored.
+        """
+        group = self.next_l2(conv)
+        if group is None:
+            return Box(reason="nothing waiting")
+        try:
+            system = prompts.load_named(self.prompts_dir, "_L2_compress.md")
+        except prompts.OperatorPromptError as e:
+            return Box(anchor_id=group.anchor_id, reason=str(e))
+        messages = l2_messages(system, group)
+        _LOGGER.info(
+            f"L2 conversation={conv.id} anchor={group.anchor_id} model={self.model} "
+            f"lines={len(group.exchanges)}"
+        )
+        started = time.perf_counter()
+        try:
+            result = await openrouter.complete(
+                self.cfg, self.model, messages, json_object=True, transport=self.transport,
+            )
+        except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+            return Box(anchor_id=group.anchor_id, reason=str(e))
+        duration = round(time.perf_counter() - started, 3)
+        accepted = accept_l2(result.text)
+        if "reason" in accepted:
+            return Box(anchor_id=group.anchor_id, reason=accepted.reason)
+        with dbmod.transaction():
+            dbmod.db().c_set_l2.perform(accepted.text, group.anchor_id)
+        saved_tokens = round((group.gross_chars - len(accepted.text)) / 4)
+        _LOGGER.info(
+            f"L2 committed conversation={conv.id} anchor={group.anchor_id} "
+            f"saved_tokens={saved_tokens}"
+        )
+        return Box(anchor_id=group.anchor_id, duration=duration, saved_tokens=saved_tokens)
 
 
 def clump_messages(system_text, clump):

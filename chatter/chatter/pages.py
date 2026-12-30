@@ -10,7 +10,6 @@ from __future__ import annotations
 import io
 import logging
 import pathlib
-import time
 from collections import deque
 
 import ezt
@@ -18,7 +17,6 @@ import quart
 from box import Box
 
 from chatter import APP
-from chatter import compact
 from chatter.compact_page import (
     _compact_floor,
     _compact_next,
@@ -179,13 +177,8 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
     limit = model.get("working_tokens")
     if not limit or int(prompt_tokens) < int(limit):
         return None
-    raw_tail = int(cfg.compaction.raw_messages)
-    clump_waiting = conv.next_clump(
-        raw_tail,
-        int(cfg.compaction.opening_assistants),
-        int(cfg.compaction.clump_assistants),
-    ) is not None
-    l2_waiting = conv.next_l2(raw_tail, int(cfg.compaction.l2_records)) is not None
+    clump_waiting = APP.compactor.next_clump(conv) is not None
+    l2_waiting = APP.compactor.next_l2(conv) is not None
     if not clump_waiting and not l2_waiting:
         return None
     return (
@@ -196,12 +189,13 @@ def _compaction_reason(conv, cfg, model_id, prompt_tokens):
 
 def _render_compact(conv):
     cfg = _cfg()
+    compactor = APP.compactor
     report = compaction_report(
         conv,
-        int(cfg.compaction.raw_messages),
-        int(cfg.compaction.opening_assistants),
-        int(cfg.compaction.clump_assistants),
-        int(cfg.compaction.l2_records),
+        compactor.raw_tail,
+        compactor.opening_assistants,
+        compactor.clump_assistants,
+        compactor.l2_records,
     )
     model_id = report.model_id or str(cfg.models[0].id).strip()
     model = _model(cfg, model_id)
@@ -250,11 +244,11 @@ def _render_compact(conv):
         status=_compact_status(report, limit),
         model_label=label,
         model_id=model_id,
-        compressor=str(cfg.compaction.model),
-        raw_messages=_n(int(cfg.compaction.raw_messages)),
-        opening=_n(int(cfg.compaction.opening_assistants)),
-        clump=_n(int(cfg.compaction.clump_assistants)),
-        l2_records=_n(int(cfg.compaction.l2_records)),
+        compressor=compactor.model,
+        raw_messages=_n(compactor.raw_tail),
+        opening=_n(compactor.opening_assistants),
+        clump=_n(compactor.clump_assistants),
+        l2_records=_n(compactor.l2_records),
         measured=measured,
         window=window,
         headroom=headroom,
@@ -364,114 +358,40 @@ def _render_conversation(conv, *, extraction=None, notice=None):
 
 
 async def _compact_one(conv):
-    """Compact one clump. The model call stays outside the write transaction."""
-    cfg = _cfg()
-    raw_tail = int(cfg.compaction.raw_messages)
-    opening = int(cfg.compaction.opening_assistants)
-    clump_size = int(cfg.compaction.clump_assistants)
-    clump = conv.next_clump(raw_tail, opening, clump_size)
-    if clump is None:
-        return quart.jsonify(reason="nothing waiting")
-    try:
-        system = prompts.load_named(_prompts_dir(), "_compress.md")
-    except prompts.OperatorPromptError as e:
-        return quart.jsonify(record_id=clump.record_id, reason=str(e))
-    messages = compact.clump_messages(system, clump)
-    model = str(cfg.compaction.model).strip()
-    transport = APP.http_transport
-    _LOGGER.info(
-        f"Compact conversation={conv.id} record={clump.record_id} model={model} "
-        f"exchanges={len(clump.exchanges)}"
-    )
-    started = time.perf_counter()
-    try:
-        result = await openrouter.complete(
-            cfg, model, messages, json_object=True, transport=transport,
-        )
-    except openrouter.MissingKey as e:
-        return quart.jsonify(record_id=clump.record_id, reason=str(e))
-    except openrouter.OpenRouterError as e:
-        return quart.jsonify(record_id=clump.record_id, reason=str(e))
-    duration = round(time.perf_counter() - started, 3)
-    accepted = compact.accept_record(result.text)
-    if "reason" in accepted:
-        return quart.jsonify(record_id=clump.record_id, reason=accepted.reason)
-    with dbmod.transaction():
-        for message_id in clump.null_ids:
-            dbmod.db().c_set_compact.perform("null", message_id)
-        dbmod.db().c_set_compact.perform(accepted.text, clump.record_id)
-    folded = len(clump.null_ids) + 1
-    original = sum(len(row.content) for row in clump.exchanges if row.role == "assistant")
-    delta = _tokens(original - len(accepted.text))
-    saved = _saved_phrase(delta)
+    """Compact one clump and answer the page. The work is the Compactor's."""
+    compactor = APP.compactor
+    result = await compactor.run_clump(conv)
+    if "reason" in result:
+        return quart.jsonify(**result)
     fresh = Conversation.load(conv.id)
-    remaining = compaction_report(fresh, raw_tail, opening, clump_size).clumps_remaining
-    _LOGGER.info(
-        f"Compact committed conversation={conv.id} record={clump.record_id} "
-        f"folded={folded} saved_tokens={delta} remaining={remaining}"
-    )
+    remaining = compaction_report(
+        fresh, compactor.raw_tail, compactor.opening_assistants, compactor.clump_assistants,
+    ).clumps_remaining
     return quart.jsonify(
-        record_id=clump.record_id,
-        folded=folded,
-        duration=duration,
+        record_id=result.record_id,
+        folded=result.folded,
+        duration=result.duration,
         remaining=remaining,
-        saved=saved,
+        saved=_saved_phrase(result.saved_tokens),
     )
 
 
 async def _l2_one(conv):
-    """Compact one L2 span. The model call stays outside the write transaction."""
-    cfg = _cfg()
-    raw_tail = int(cfg.compaction.raw_messages)
-    l2_records = int(cfg.compaction.l2_records)
-    group = conv.next_l2(raw_tail, l2_records)
-    if group is None:
-        return quart.jsonify(reason="nothing waiting")
-    try:
-        system = prompts.load_named(_prompts_dir(), "_L2_compress.md")
-    except prompts.OperatorPromptError as e:
-        return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
-    messages = compact.l2_messages(system, group)
-    model = str(cfg.compaction.model).strip()
-    transport = APP.http_transport
-    _LOGGER.info(
-        f"L2 conversation={conv.id} anchor={group.anchor_id} model={model} "
-        f"lines={len(group.exchanges)}"
-    )
-    started = time.perf_counter()
-    try:
-        result = await openrouter.complete(
-            cfg, model, messages, json_object=True, transport=transport,
-        )
-    except openrouter.MissingKey as e:
-        return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
-    except openrouter.OpenRouterError as e:
-        return quart.jsonify(anchor_id=group.anchor_id, reason=str(e))
-    duration = round(time.perf_counter() - started, 3)
-    accepted = compact.accept_l2(result.text)
-    if "reason" in accepted:
-        return quart.jsonify(anchor_id=group.anchor_id, reason=accepted.reason)
-    with dbmod.transaction():
-        dbmod.db().c_set_l2.perform(accepted.text, group.anchor_id)
-    delta = _tokens(group.gross_chars - len(accepted.text))
-    saved = _saved_phrase(delta)
+    """Compact one L2 span and answer the page. The work is the Compactor's."""
+    compactor = APP.compactor
+    result = await compactor.run_l2(conv)
+    if "reason" in result:
+        return quart.jsonify(**result)
     fresh = Conversation.load(conv.id)
     remaining = compaction_report(
-        fresh,
-        raw_tail,
-        int(cfg.compaction.opening_assistants),
-        int(cfg.compaction.clump_assistants),
-        l2_records,
+        fresh, compactor.raw_tail, compactor.opening_assistants,
+        compactor.clump_assistants, compactor.l2_records,
     ).l2_groups_remaining
-    _LOGGER.info(
-        f"L2 committed conversation={conv.id} anchor={group.anchor_id} "
-        f"saved_tokens={delta} remaining={remaining}"
-    )
     return quart.jsonify(
-        anchor_id=group.anchor_id,
-        duration=duration,
+        anchor_id=result.anchor_id,
+        duration=result.duration,
         remaining=remaining,
-        saved=saved,
+        saved=_saved_phrase(result.saved_tokens),
     )
 
 
@@ -634,7 +554,7 @@ async def do_send():
         if row.conversation_id == conversation_id and row.role == "user":
             seen_own_user = True
             break
-    raw_tail = int(cfg.compaction.raw_messages)
+    raw_tail = APP.compactor.raw_tail
     messages = conv.completion_messages(user_text, raw_tail=raw_tail, tweak=_tweak(conversation_id))
     _LOGGER.info(
         f"Send conversation={conversation_id} model={model_id} history={_history_count(messages)}"
@@ -737,7 +657,7 @@ async def do_regenerate():
     if user_row is None:
         await quart.flash("That reply is not in this conversation.", "danger")
         return _see_other(back)
-    raw_tail = int(cfg.compaction.raw_messages)
+    raw_tail = APP.compactor.raw_tail
     messages = conv.completion_messages(
         user_row.content, omit_from=user_row.id, raw_tail=raw_tail,
         tweak=_tweak(conversation_id),
@@ -802,7 +722,7 @@ async def do_edit():
         await quart.flash("That message is not in this conversation.", "danger")
         return _see_other(back)
 
-    raw_tail = int(cfg.compaction.raw_messages)
+    raw_tail = APP.compactor.raw_tail
     messages = conv.completion_messages(
         text, omit_from=message_id, raw_tail=raw_tail, tweak=_tweak(conversation_id),
     )
