@@ -13,12 +13,12 @@ import pathlib
 import yaml
 from box import Box
 
+import logsetup
 from chatter import APP
 from chatter import configure
 
 _LOGGER = logging.getLogger(__name__)
 THIS_DIR = pathlib.Path(__file__).resolve().parent
-DATE_FORMAT = "%Y-%m-%d %H:%M:%S%z"
 
 _cfg_path = THIS_DIR / "config.yaml"
 if not _cfg_path.is_file():
@@ -41,12 +41,10 @@ def create_app():
 
 
 def main():
-    logging.basicConfig(
-        level=logging.INFO,
-        style="{",
-        format="[{asctime}|{levelname}|{name}] {message}",
-        datefmt=DATE_FORMAT,
-    )
+    # The app logs at DEBUG; the root stays at INFO so third-party
+    # debug stays quiet. Before anything touches APP.logger, which is
+    # the "chatter" logger too, so Quart adds no handler of its own.
+    logsetup.setup_logging(debug_modules=["chatter", "__main__"])
     create_app()
     host = CFG.http.host
     port = int(CFG.http.port)

@@ -10,6 +10,7 @@ dependencies = [
     "asfpy>=0.61",
     "httpx>=0.27",
     "ezt>=1.1,<2",
+    "colorlog>=6.8",
 ]
 
 [dependency-groups]
