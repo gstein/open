@@ -12,9 +12,26 @@ dependencies = [
     "ezt>=1.1,<2",
 ]
 
+[dependency-groups]
+# Installed by uv run by default, so the tests and the linter use the
+# locked versions.
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
 [tool.uv]
 # An application run in place, never built or installed.
 package = false
+
+[tool.pytest.ini_options]
+# The tests import the project as chatter and the helpers as tests.support.
+pythonpath = ["."]
+testpaths = ["tests"]
+# Every async def test runs on its own event loop, no marker needed.
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff.lint]
 # An f-string in a log call is fine: building the string costs

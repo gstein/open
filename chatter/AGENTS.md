@@ -74,11 +74,11 @@ raw", "first level", "working window", assistants and users as nouns.
 - Anything that touches `chats.db` needs the server stopped and a
   dated copy first, `chats.db.YYYY-MM-DD-stepN`, next to it.
 - No Quart blueprints. Routes register on `chatter.APP` at import.
-- Tests: `./tests/check.py` prints `ok`. It runs every `test_*` function
-  in `tests/test_<module>.py`, one file per module under test, with
-  shared helpers in `tests/support.py`; an argument names one module.
-  Lint: `uvx ruff check .` passes; its settings are in `pyproject.toml`.
-  Run both before every commit.
+- Tests: `uv run pytest` passes. One file per module under test,
+  `tests/test_<module>.py`, with shared helpers in `tests/support.py`;
+  async tests need no marker. Lint: `uv run ruff check .` passes. Both
+  tools and their settings come from `pyproject.toml`. Run both before
+  every commit.
 - Dependencies live in `pyproject.toml` alone, locked in `uv.lock`. The
   app is run in place with `uv run`, never built or installed.
 - The git root is the parent directory, so paths in git are `chatter/...`.
