@@ -69,8 +69,9 @@ class Conversation:
         it.
 
         This is where a table row becomes a digest: Box(id, layer,
-        first_id, anchor_id, prior_id, text). The table's own column
-        names, level, last_id and body, are read here and nowhere above.
+        first_id, anchor_id, prior_id, text, duration_ms, created_at).
+        The table's own column names, level, last_id and body, are read
+        here and nowhere above.
         """
         cuts = {seg.conversation_id: seg.cut for seg in self.segments()}
 
@@ -94,6 +95,8 @@ class Conversation:
                 anchor_id=row.last_id,
                 prior_id=row.prior_id,
                 text=row.body,
+                duration_ms=row.duration_ms,
+                created_at=row.created_at,
             )
             slot = out.setdefault(digest.anchor_id, Box(l1=None, l2=None))
             slot["l1" if digest.layer == 1 else "l2"] = digest

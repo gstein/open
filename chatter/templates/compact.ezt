@@ -32,6 +32,7 @@
   <a class="ms-auto" href="/c/[conv.id]">Back to the conversation</a>
 </div>
 
+<div id="compact-main" data-conversation="[conv.id]">
 <section class="mb-4">
   <div class="d-flex flex-wrap align-items-baseline gap-3 mb-2">
     <div><span class="fs-2 fw-semibold">~[stats.next_send]</span> <span class="text-muted">tokens in the next send</span></div>
@@ -66,26 +67,25 @@
   <p class="small text-muted mt-2">[stats.forecast]</p>
 </section>
 
-<p>[stats.status]</p>
-[if-any stats.can_run]
-<p>
-  <button type="button" class="btn btn-primary btn-sm" id="compact-start"
-          data-conversation="[conv.id]">Compact one L1 range</button>
-</p>
-<p class="small text-muted">Each click compacts one L1 range. Click again for the next. Reload to refresh the counts.</p>
-[end]
-[if-any stats.can_l2]
-<p>
-  <button type="button" class="btn btn-primary btn-sm" id="l2-start"
-          data-conversation="[conv.id]">Compact one L2 range</button>
-</p>
-<p class="small text-muted">Each click compacts one L2 range. Click again for the next. Reload to refresh the counts.</p>
-[end]
-[if-any stats.idle]
-<p class="small text-muted">No range is ready, so this page has nothing to run.</p>
-[end]
-<p id="compact-live" class="d-none" role="status"></p>
-<ul id="compact-log" class="mb-4"></ul>
+<section class="mb-4" id="run">
+  <p class="mb-2">[stats.status]</p>
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    [if-any stats.can_run]
+      <button type="button" class="btn btn-primary btn-sm" id="compact-start"
+              data-layer="L1" data-anchor="[stats.l1_next_anchor]" data-recent="[stats.l1_recent]">Compact one L1 range</button>
+    [end]
+    [if-any stats.can_l2]
+      <button type="button" class="btn btn-outline-primary btn-sm" id="l2-start"
+              data-layer="L2" data-anchor="[stats.l2_next_anchor]" data-recent="[stats.l2_recent]">Compact one L2 range</button>
+    [end]
+    [if-any stats.idle]
+      <span class="small text-muted">No range is ready, so this page has nothing to run.</span>
+    [end]
+    <span id="compact-live" class="small text-muted" role="status"></span>
+  </div>
+  <div id="compact-failed" class="alert alert-danger py-2 mt-2 d-none" role="alert"></div>
+  <ul id="compact-log" class="small mt-2 mb-0"></ul>
+</section>
 
 [if-any stats.review]
   <section class="mb-4" id="review">
@@ -352,100 +352,8 @@
 [end]
 </details>
 
-<script>
-// EZT parses an opening square bracket, so this script avoids them.
-(function () {
-  var start = document.getElementById("compact-start");
-  var l2 = document.getElementById("l2-start");
-  if (!start && !l2) {
-    return;
-  }
-  var live = document.getElementById("compact-live");
-  var log = document.getElementById("compact-log");
+</div>
 
-  function line(text) {
-    var item = document.createElement("li");
-    item.textContent = text;
-    log.appendChild(item);
-  }
-  function hold() {
-    if (start) {
-      start.disabled = true;
-    }
-    if (l2) {
-      l2.disabled = true;
-    }
-  }
-  // A stored result says what is left, and each button follows its own
-  // count. After a failure nothing is known, so both buttons come back.
-  function settle(payload) {
-    if (start) {
-      start.disabled = payload ? !payload.l1_remaining : false;
-    }
-    if (l2) {
-      l2.disabled = payload ? !payload.l2_remaining : false;
-    }
-  }
-  function watch(button, path, working, finish) {
-    button.addEventListener("click", function () {
-      hold();
-      live.classList.remove("d-none");
-      live.textContent = working;
-      var body = new FormData();
-      body.append("conversation_id", button.dataset.conversation);
-      fetch(path, {method: "POST", body: body}).then(function (response) {
-        return response.json().then(function (payload) {
-          return {status: response.status, payload: payload};
-        }, function () {
-          return {status: response.status, payload: null};
-        });
-      }).then(function (reply) {
-        var payload = reply.payload;
-        if (!payload) {
-          live.textContent = "The server answered HTTP " + reply.status + " with no result.";
-          settle(null);
-          return;
-        }
-        if (payload.reason) {
-          var about = payload.anchor_id;
-          if (about) {
-            line("Message " + about + " was not stored. " + payload.reason);
-          }
-          live.textContent = payload.reason;
-          settle(null);
-          return;
-        }
-        line(finish(payload));
-        settle(payload);
-        if (payload.l1_remaining || payload.l2_remaining) {
-          live.textContent = "Click again for the next. Reload to refresh the counts.";
-        } else {
-          live.textContent = "Nothing further is ready. Reload to refresh the page.";
-        }
-      }).catch(function () {
-        live.textContent = "The request did not complete. Reload to refresh the page.";
-        settle(null);
-      });
-    });
-  }
-  if (start) {
-    watch(start, "/do-compact", "Compacting.", function (payload) {
-      return "Message " + payload.anchor_id
-        + " stored. Folded " + payload.folded
-        + ". " + payload.saved
-        + ". " + payload.duration + " seconds. "
-        + payload.l1_remaining + " L1 ranges ready.";
-    });
-  }
-  if (l2) {
-    watch(l2, "/do-l2-compact", "Compacting one L2 range.", function (payload) {
-      return "Message " + payload.anchor_id
-        + " stored. " + payload.saved
-        + ". " + payload.duration + " seconds. "
-        + payload.l2_remaining + " L2 ranges ready.";
-    });
-  }
-})();
-</script>
+<script src="/static/compact.js"></script>
 
 [include "footer.ezt"]

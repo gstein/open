@@ -327,6 +327,7 @@ def compaction_report(conv, raw_tail, l1_opening_replies, l1_range_replies, l2_r
         l2_folded_chars=l2_folded_chars,
         l2_state=l2_state,
         l2_remaining=l2_remaining,
+        l2_next_anchor_id=l2_next and l2_next.anchor_id,
         l2_available_chars=l2_available_l1 + l2_available_user,
         l2_available_l1_chars=l2_available_l1,
         l2_available_user_chars=l2_available_user,
@@ -352,6 +353,30 @@ def saved_phrase(delta):
     if delta < 0:
         return f"About {commas(-delta)} more tokens"
     return f"About {commas(delta)} fewer tokens"
+
+
+def clock(seconds):
+    """Seconds as m:ss, for durations shown on the page."""
+    whole = round(seconds)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def recent_durations(digests, layer, count=2):
+    """The last count durations at this layer as a phrase, or an empty string.
+
+    Shown beside the elapsed time of a running call, so the reader
+    knows what to expect.
+    """
+    times = [
+        clock(digest.duration_ms / 1000)
+        for digest in digests
+        if digest.layer == layer and digest.duration_ms is not None
+    ][-count:]
+    if not times:
+        return ""
+    if len(times) == 1:
+        return f"The last one took {times[0]}."
+    return f"The last {len(times)} took {' and '.join(times)}."
 
 
 def status_line(report):
@@ -520,17 +545,19 @@ def _display_fields(digest_fields):
     ]
 
 
-def review(conv, digest_id=None):
+def review(conv, digest_id=None, digests=None):
     """The review panel for one digest, or None when the conversation has none.
 
-    digest_id picks a digest; unknown or None means the newest. The range
+    digest_id picks a digest; unknown or None means the newest. digests
+    is conv.digests(), passed in when the caller already has it. The range
     pane lists the messages of the digest's range oldest first: for an L1
     digest the user lines and replies as written; for an L2 digest the
     user lines and, at each anchor, the L1 digest in place of its reply.
     The folded size follows compaction_report: reply characters for an L1
     digest, user line and L1 digest characters for an L2 digest.
     """
-    digests = conv.digests()
+    if digests is None:
+        digests = conv.digests()
     if not digests:
         return None
     index = len(digests) - 1
@@ -612,6 +639,7 @@ def render_page(conv, digest_id=None):
     threshold = model.get("compact_threshold") if model is not None else None
     plan = budget_mod.budget(report, CHARS_PER_TOKEN)
     chart = budget_mod.layout(plan, threshold, CHARS_PER_TOKEN)
+    digests = conv.digests()
     l1_digests = []
     for digest in report.l1_digests:
         if digest.folded_chars:
@@ -741,7 +769,11 @@ def render_page(conv, digest_id=None):
         can_run=ezt.boolean(report.state == "ready"),
         can_l2=ezt.boolean(report.l2_remaining),
         idle=ezt.boolean(report.state != "ready" and not report.l2_remaining),
-        review=review(conv, digest_id),
+        l1_next_anchor=str(report.next_anchor_id or ""),
+        l2_next_anchor=str(report.l2_next_anchor_id or ""),
+        l1_recent=recent_durations(digests, 1),
+        l2_recent=recent_durations(digests, 2),
+        review=review(conv, digest_id, digests),
     )
     page = page_data(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
     return render_template("compact.ezt", page)

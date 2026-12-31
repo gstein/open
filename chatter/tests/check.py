@@ -1099,7 +1099,7 @@ async def test_compaction_button():
             assert f'href="/c/{low.id}/compact"' in low_html
             assert ">Compact</a>" not in low_html
 
-            ready, _ = _measured_log(10, 40)
+            ready, ready_ids = _measured_log(10, 40)
             shown = await page(ready.id)
             assert f'href="/c/{ready.id}/compact"' in shown
             assert ">Compact</a>" in shown
@@ -1114,7 +1114,16 @@ async def test_compaction_button():
             assert "This page does not run a pass." not in board_html
             assert 'id="compact-start"' in board_html
             assert "Compact one L1 range" in board_html
-            assert "Each click compacts one L1 range." in board_html
+            assert 'id="compact-main"' in board_html
+            assert f'data-conversation="{ready.id}"' in board_html
+            assert f'data-layer="L1" data-anchor="{ready_ids[-1]}" data-recent=""' in board_html
+            assert 'id="compact-live"' in board_html
+            assert 'id="compact-failed"' in board_html
+            assert 'src="/static/compact.js"' in board_html
+            assert "Reload" not in board_html
+            script = await client.get("/static/compact.js")
+            assert script.status_code == 200
+            assert "compact-main" in await script.get_data(as_text=True)
             assert "tokens in the next send" in board_html
             assert "the threshold of 40" in board_html
             assert "Last reply measured 40 prompt tokens." in board_html
@@ -1848,6 +1857,25 @@ async def test_tweak():
             assert 'title="No tweak."' in parent
 
 
+def test_recent_durations():
+    """Durations read m:ss, and the phrase names the last two at one layer."""
+    assert compact_page.clock(0) == "0:00"
+    assert compact_page.clock(124.0) == "2:04"
+    assert compact_page.clock(89.7) == "1:30"
+    assert compact_page.clock(3600) == "60:00"
+    digests = [
+        Box(layer=1, duration_ms=124000),
+        Box(layer=2, duration_ms=5000),
+        Box(layer=1, duration_ms=None),
+        Box(layer=1, duration_ms=89700),
+        Box(layer=1, duration_ms=58800),
+    ]
+    assert compact_page.recent_durations(digests, 1) == "The last 2 took 1:30 and 0:59."
+    assert compact_page.recent_durations(digests, 2) == "The last one took 0:05."
+    assert compact_page.recent_durations(digests[2:3], 1) == ""
+    assert compact_page.recent_durations([], 1) == ""
+
+
 def test_review_functions():
     """Phrases, the repeated share, carried-over items and the facts row."""
     a = json.dumps({"present": ["ann"], "where": "kitchen", "clock": "",
@@ -2056,6 +2084,7 @@ def main():
     asyncio.run(test_do_l2())
     asyncio.run(test_edit())
     asyncio.run(test_tweak())
+    test_recent_durations()
     test_review_functions()
     asyncio.run(test_review_panel())
     print("ok")

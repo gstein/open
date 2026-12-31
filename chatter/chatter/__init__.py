@@ -8,9 +8,13 @@ per-process state.
 
 from __future__ import annotations
 
+import pathlib
+
 import quart
 
-APP = quart.Quart("chatter", static_folder=None)
+STATIC_DIR = pathlib.Path(__file__).resolve().parent.parent / "static"
+
+APP = quart.Quart("chatter", static_folder=str(STATIC_DIR), static_url_path="/static")
 
 
 def configure(cfg, prompts_dir=None, transport=None):
