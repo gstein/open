@@ -136,8 +136,11 @@ def _compensate_litellm_logging() -> None:
     and performs surprising formatting. Removing them lets our handlers
     and level settings control the output.
 
-    This is cheap and safe to call unconditionally.
+    Only when something has created that logger: a program that never
+    imports litellm should not grow one.
     """
+    if "LiteLLM" not in logging.Logger.manager.loggerDict:
+        return
     logger = logging.getLogger("LiteLLM")
     for h in logger.handlers.copy():
         logger.removeHandler(h)
