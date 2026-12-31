@@ -9,6 +9,7 @@ from box import Box
 
 from chatter import budget
 from chatter import compact_page
+from chatter import health
 from chatter import review
 from chatter.conversation import Conversation
 from tests.support import insert_message
@@ -584,6 +585,64 @@ def test_recent_durations():
     assert compact_page.recent_durations([], 1) == ""
 
 
+def test_health():
+    """Each L1 digest gets a column with its shares and state; ready ranges and the tail follow."""
+    long = json.dumps({"changed": ["one two three four five six seven eight"]})
+    same = json.dumps({"changed": ["one two three four five six seven eight nine"]})
+    digests = [
+        Box(id=1, layer=1, first_id=1, anchor_id=10, prior_id=None, text=long),
+        Box(id=2, layer=1, first_id=11, anchor_id=20, prior_id=1, text=same),
+        Box(id=3, layer=1, first_id=21, anchor_id=30, prior_id=2, text=long),
+        Box(id=4, layer=1, first_id=31, anchor_id=40, prior_id=3, text=long),
+        Box(id=5, layer=2, first_id=1, anchor_id=20, prior_id=None, text="{}"),
+        Box(id=6, layer=2, first_id=21, anchor_id=40, prior_id=5, text="{}"),
+    ]
+    report = Box(
+        l1_digests=[
+            Box(anchor_id=10, folded=5, folded_chars=1000, text_chars=100),
+            Box(anchor_id=20, folded=5, folded_chars=1000, text_chars=950),
+            Box(anchor_id=30, folded=5, folded_chars=0, text_chars=100),
+            Box(anchor_id=40, folded=5, folded_chars=1000, text_chars=100),
+        ],
+        l2_digests=[Box(anchor_id=20, in_tail=False), Box(anchor_id=40, in_tail=True)],
+        l2_remaining=0,
+        l1_remaining=2,
+        tail_messages=30,
+    )
+    cols = health.columns(report, digests, 10)
+    assert [column.kind for column in cols] == ["digest"] * 4 + ["ready"] * 2 + ["tail"]
+    assert [column.state for column in cols] == [
+        "l2", "l2", "l1_only", "l1_only", "ready", "ready", "tail",
+    ]
+    assert cols[0].share == 0.1 and cols[0].repeated is None
+    assert cols[1].share == 0.95 and cols[1].repeated == 0.8  # four of five phrases
+    assert cols[2].share is None
+    assert cols[0].tip == "Message 10: 1,000 → 100 chars, 10%. No prior. Folded into the L2 digest on message 20."
+    assert cols[1].tip == "Message 20: 1,000 → 950 chars, 95%. 80% repeated. Folded into the L2 digest on message 20."
+    assert cols[2].tip == "Message 30: 0 → 100 chars. 100% repeated. L1 only."
+    assert cols[4].tip == "Ready L1 range 1 of 2, not yet compacted."
+    assert cols[6].tip == "Raw tail: 30 messages, always sent as written."
+
+    report.l2_remaining = 1
+    cols = health.columns(report, digests, 1)
+    assert [column.state for column in cols[2:4]] == ["ready_l2", "l1_only"]
+    assert cols[2].tip.endswith("Ready for L2.")
+
+    chart = health.layout(cols, "/c/1/compact?digest=")
+    assert chart.count == 7
+    assert [column.href for column in chart.columns] == [
+        "/c/1/compact?digest=1", "/c/1/compact?digest=2", "/c/1/compact?digest=3",
+        "/c/1/compact?digest=4", None, None, None,
+    ]
+    assert chart.columns[0].size.css == "bar" and chart.columns[1].size.css == "bar flag"
+    assert chart.columns[1].repeated.css == "bar flag"
+    assert chart.columns[2].size is None and chart.columns[4].size is None
+    assert chart.columns[0].strip_css == "c-l2" and chart.columns[6].strip_css == "c-tail"
+    assert [row.ticks[2].label for row in chart.rows] == ["100%", "100%"]
+    assert [state.key for state in chart.states] == ["l2", "ready_l2", "l1_only", "ready", "tail"]
+    assert health.layout([cols[4], cols[6]], "x") is None
+
+
 def test_review_functions():
     """Phrases, the repeated share, carried-over items and the facts row."""
     a = json.dumps({"present": ["ann"], "where": "kitchen", "clock": "",
@@ -649,7 +708,9 @@ async def test_review_panel(tmp_path, prompts_dir):
 
     async with app.test_client() as client:
         empty = Conversation.create("Empty", "Helpful", "Be helpful.")
-        assert 'id="review"' not in await page(empty.id)
+        empty_html = await page(empty.id)
+        assert 'id="review"' not in empty_html
+        assert 'id="health"' not in empty_html
 
         conv = Conversation.create("Chat", "Helpful", "Be helpful.")
         ids = []
@@ -663,8 +724,16 @@ async def test_review_panel(tmp_path, prompts_dir):
         second = store_digest(1, ids[2], ids[3], second_text, prior_id=first)
         l2_text = l2_json(changed=["stood up"])
         l2 = store_digest(2, ids[0], ids[3], l2_text)
+        # Outside the raw tail, so the digests apply and the health chart shows.
+        app.cfg.compaction.raw_tail = 0
 
         newest = await page(conv.id)
+        assert 'id="health"' in newest
+        assert f'<a href="/c/{conv.id}/compact?digest={first}" aria-label="Message {ids[1]}:' in newest
+        assert f"Folded into the L2 digest on message {ids[3]}.</title>" in newest
+        assert 'class="bar flag"' in newest  # the first digest is larger than its reply
+        assert 'class="strip c-l2"' in newest
+        assert "Raw tail: 0 messages" not in newest
         assert 'id="review"' in newest
         assert f"Review: L2 digest on message {ids[3]}" in newest
         assert ">newest<" in newest

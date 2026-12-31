@@ -22,6 +22,18 @@
   .pane .field { color: #5c636a; font-size: .8rem; text-transform: uppercase; letter-spacing: .02em; margin-top: .5rem; }
   .carried { color: #6c757d; }
   .msg-u { color: #5c636a; }
+  :root { --c-l1-only: #a8e8d8; }
+  .c-l1-only { fill: var(--c-l1-only); } .key.c-l1-only { background: var(--c-l1-only); }
+  .health text { font-family: inherit; fill: #212529; font-size: 13px; }
+  .health .axis { fill: #5c636a; font-size: 12px; }
+  .health .title { font-weight: 600; }
+  .health .grid { stroke: #e9ecef; }
+  .health .grid100 { stroke: #adb5bd; stroke-dasharray: 3 3; }
+  .health .bar { fill: #495057; }
+  .health .bar.flag { fill: #b02a37; }
+  .health a:hover rect, .health a:focus rect { opacity: .7; }
+  .health a:focus { outline: none; }
+  .health a:focus .strip { stroke: #212529; stroke-width: 2; }
 </style>
 
 <div class="d-flex align-items-baseline gap-3 mb-3">
@@ -86,6 +98,43 @@
   <div id="compact-failed" class="alert alert-danger py-2 mt-2 d-none" role="alert"></div>
   <ul id="compact-log" class="small mt-2 mb-0"></ul>
 </section>
+
+[if-any stats.health]
+  <section class="mb-4" id="health">
+    <h2 class="h5 mb-1">Digest health</h2>
+    <p class="small text-muted mb-2">One column per L1 digest, oldest on the left, then the ready ranges and the raw tail. Click a column to review its digest.</p>
+    <svg class="health w-100" viewBox="0 0 [stats.health.width] [stats.health.height]" role="img" aria-label="Size, repetition and state of each L1 digest">
+      [for stats.health.rows]
+        <text class="title" x="[stats.health.left]" y="[stats.health.rows.title_y]">[stats.health.rows.title]</text>
+        [for stats.health.rows.ticks]
+          <line class="[stats.health.rows.ticks.css]" x1="[stats.health.left]" x2="[stats.health.right]" y1="[stats.health.rows.ticks.y]" y2="[stats.health.rows.ticks.y]"/>
+          <text class="axis" x="54" y="[stats.health.rows.ticks.y]" dy="4" text-anchor="end">[stats.health.rows.ticks.label]</text>
+        [end]
+      [end]
+      [for stats.health.columns]
+        [if-any stats.health.columns.href]
+          <a href="[stats.health.columns.href]" aria-label="[stats.health.columns.tip]">
+        [end]
+          <title>[stats.health.columns.tip]</title>
+          [if-any stats.health.columns.size]
+            <rect class="[stats.health.columns.size.css]" x="[stats.health.columns.x]" y="[stats.health.columns.size.y]" width="[stats.health.columns.width]" height="[stats.health.columns.size.height]"/>
+          [end]
+          [if-any stats.health.columns.repeated]
+            <rect class="[stats.health.columns.repeated.css]" x="[stats.health.columns.x]" y="[stats.health.columns.repeated.y]" width="[stats.health.columns.width]" height="[stats.health.columns.repeated.height]"/>
+          [end]
+          <rect class="strip [stats.health.columns.strip_css]" x="[stats.health.columns.x]" y="[stats.health.strip_y]" width="[stats.health.columns.width]" height="[stats.health.strip_height]"/>
+        [if-any stats.health.columns.href]
+          </a>
+        [end]
+      [end]
+    </svg>
+    <div class="small d-flex flex-wrap gap-3 mt-1">
+      [for stats.health.states]
+        <span><i class="key [stats.health.states.css]"></i>[stats.health.states.name]</span>
+      [end]
+    </div>
+  </section>
+[end]
 
 [if-any stats.review]
   <section class="mb-4" id="review">

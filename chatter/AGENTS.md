@@ -36,6 +36,7 @@ code disagrees with this list, the list is right and the code is behind.
 | **reply** | An assistant message. |
 | **user line** | A user message. |
 | **conversation**, **fork**, **cut** | A fork is a conversation cut from another at a message. Messages stay on the conversation that wrote them. |
+| **health** | The compaction page's chart of every L1 digest: its size as a share of the replies it folded, its repeated share, and its state. One column per digest, then one per ready range and one for the raw tail. |
 | **review** | The compaction page's panel showing one digest beside its prior and its range, with the facts row. "Review a digest." |
 | **carried over** | An item in a digest's list that is identical to an item in the prior's list of the same name. The review greys it. |
 | **repeated** | The share of a digest's distinct five-word phrases that also occur in its prior's text, over every string in the JSON, lowercased. Computed on load. |

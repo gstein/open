@@ -14,6 +14,7 @@ from box import Box
 
 from chatter import APP
 from chatter import budget as budget_mod
+from chatter import health as health_mod
 from chatter import review as review_mod
 from chatter.conversation import Conversation
 from chatter.pages import find_model
@@ -640,6 +641,10 @@ def render_page(conv, digest_id=None):
     plan = budget_mod.budget(report, CHARS_PER_TOKEN)
     chart = budget_mod.layout(plan, threshold, CHARS_PER_TOKEN)
     digests = conv.digests()
+    health = health_mod.layout(
+        health_mod.columns(report, digests, compactor.l2_range_digests),
+        f"/c/{conv.id}/compact?digest=",
+    )
     l1_digests = []
     for digest in report.l1_digests:
         if digest.folded_chars:
@@ -774,6 +779,7 @@ def render_page(conv, digest_id=None):
         l1_recent=recent_durations(digests, 1),
         l2_recent=recent_durations(digests, 2),
         review=review(conv, digest_id, digests),
+        health=health,
     )
     page = page_data(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
     return render_template("compact.ezt", page)
