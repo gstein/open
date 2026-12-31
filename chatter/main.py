@@ -34,7 +34,8 @@ def create_app():
     from chatter import prompts
 
     pages.validate_cfg(CFG)
-    _ = prompts.load_prompts()
+    personas = prompts.load_prompts()
+    _LOGGER.info(f"{len(personas)} personas in {prompts.PROMPTS_DIR}")
     dbmod.open_db(CFG.sqlite)
     configure(CFG)
     return APP

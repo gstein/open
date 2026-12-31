@@ -37,7 +37,6 @@ def load_prompts(directory: pathlib.Path | None = None) -> list[Box]:
             raise SystemExit(f"duplicate prompt title: {title}")
         titles.append(title)
         prompts.append(Box(id=path.stem, title=title, text=text))
-    _LOGGER.info(f"Loaded {len(prompts)} prompts from {directory}")
     return prompts
 
 
