@@ -42,6 +42,7 @@
       <ul class="dropdown-menu dropdown-menu-end">
         <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-prompt">View prompt</button></li>
         <li><button class="dropdown-item" type="button" data-bs-toggle="collapse" data-bs-target="#tool-extract">Extract a character</button></li>
+        <li><button class="dropdown-item" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal">Duplicate this conversation</button></li>
         <li><a class="dropdown-item" href="/c/[conv.id]/compact">Compaction</a></li>
         <li><hr class="dropdown-divider"></li>
         <li>
@@ -115,24 +116,6 @@
       </div>
     </div>
 
-    <div class="collapse" id="tool-fork" data-bs-parent="#tools">
-      <div class="pt-2">
-        <div class="d-flex align-items-center small text-muted mb-1">
-          The next turn uses the new prompt plus this log. A prompt that contradicts the log fights it.
-          <button class="btn-close ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Close"></button>
-        </div>
-        <form method="post" action="/c/[conv.id]/do-fork-prompt" class="d-flex gap-2">
-          <label class="visually-hidden" for="fork-prompt">System prompt</label>
-          <select class="form-select form-select-sm w-auto tool-focus" id="fork-prompt" name="prompt_name">
-[for prompts]
-            <option value="[prompts.id]">[prompts.title]</option>
-[end]
-          </select>
-          <button class="btn btn-outline-secondary btn-sm" type="submit">Fork</button>
-        </form>
-      </div>
-    </div>
-
   </div>
 </div>
 
@@ -156,7 +139,7 @@
           <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
         </form>
 [end]
-        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
+        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal" data-message="[earlier.id]" data-role="[if-any earlier.is_user]user[else]assistant[end]" aria-label="Fork from this message" title="Fork from this message"><i class="bi bi-signpost-split"></i></button>
       </div>
       <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
 [if-any earlier.is_user]
@@ -197,7 +180,7 @@
         <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
       </form>
 [end]
-      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Fork from here with a new prompt" title="Fork from here with a new prompt"><i class="bi bi-signpost-split"></i></button>
+      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal" data-message="[messages.id]" data-role="[if-any messages.is_user]user[else]assistant[end]" aria-label="Fork from this message" title="Fork from this message"><i class="bi bi-signpost-split"></i></button>
     </div>
     <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
 [if-any messages.is_user]
@@ -245,6 +228,43 @@
   </div>
 </form>
 
+</div>
+
+<div class="modal fade" id="fork-modal" tabindex="-1" aria-labelledby="fork-title" aria-hidden="true">
+  <div class="modal-dialog">
+    <form method="post" action="/c/[conv.id]/do-fork" class="modal-content" id="fork-form">
+      <div class="modal-header">
+        <h1 class="modal-title fs-5" id="fork-title">Duplicate this conversation</h1>
+        <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="message_id" value="" id="fork-message">
+        <p class="small text-muted" id="fork-intro"></p>
+        <label class="form-label small mb-1" for="fork-prompt">Persona</label>
+        <select class="form-select form-select-sm" id="fork-prompt" name="prompt_name">
+          <option value="prior" selected>Keep [conv.prompt_name]</option>
+          [for prompts]
+            <option value="[prompts.id]">[prompts.title]</option>
+          [end]
+        </select>
+        <div class="mt-2" id="fork-model-field">
+          <label class="form-label small mb-1" for="fork-model">Model for the reply</label>
+          <select class="form-select form-select-sm" id="fork-model" name="model">
+            [for models]
+              <option value="[models.id]"[is models.id selected_model] selected[end]>[models.label]</option>
+            [end]
+          </select>
+        </div>
+        [if-any tweak_set]
+          <p class="small text-muted mt-2 mb-0">The tweak comes along only while the persona stays.</p>
+        [end]
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-link btn-sm" type="button" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="fork-submit">Duplicate</button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <script src="/static/conversation.js"></script>

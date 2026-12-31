@@ -26,6 +26,8 @@ def test_collectors(db):
 
     shown = list(conv.display_messages())
     assert [row.content for row in shown] == ["u1", "a1", "u2", "a2", "u3", "a3"]
+    assert conv.message(ids[2]).content == "u2"
+    assert conv.message(ids[5] + 1) is None
 
     sent = conv.gather("u4", raw_tail=2)
     assert sent == [

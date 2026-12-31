@@ -382,20 +382,81 @@ async def do_extract(conv):
     return _render_conversation(conv, extraction=Box(name=name, text=result.text))
 
 
-@APP.post("/c/<int:conversation_id>/do-fork-prompt")
+@APP.post("/c/<int:conversation_id>/do-fork")
 @with_conversation
-async def do_fork_prompt(conv):
+async def do_fork(conv):
+    """Fork at a message, or duplicate the whole log, under a chosen prompt.
+
+    prompt_name is a prompt id, or "prior" to keep this conversation's.
+    Without message_id the child is a duplicate, cut at the last message.
+    At a reply the child is cut there and nothing is sent; its page opens
+    with a flash saying the model for the first new turn is chosen below.
+    At a user line the child is cut there and the chosen model writes the
+    reply now, as regenerate does, so nothing is copied. A failed call
+    leaves the fork standing, with a warning on its page.
+    """
     form = await quart.request.form
+    cfg = APP.cfg
     back = f"/c/{conv.id}"
-    name = (form.get("prompt_name") or "").strip()
-    prompt = _find_prompt(name)
-    if prompt is None:
-        await quart.flash(f"Unknown system prompt: {name}", "danger")
+    choice = (form.get("prompt_name") or "prior").strip()
+    if choice == "prior":
+        prompt_name, prompt_text, suffix = conv.prompt_name, conv.prompt_text, "fork"
+    else:
+        prompt = _find_prompt(choice)
+        if prompt is None:
+            await quart.flash(f"Unknown system prompt: {choice}", "danger")
+            return _see_other(back)
+        prompt_name, prompt_text, suffix = prompt.title, prompt.text, prompt.title
+    title = f"{conv.title} · {suffix}"[:200]
+
+    message_id = int(form.get("message_id") or 0)
+    if not message_id:
+        cut = conv.last_id()
+        child = conv.fork(title, prompt_name, prompt_text, cut)
+        _LOGGER.info(f"Duplicate conversation={conv.id} child={child.id} cut={cut} prompt={choice}")
+        return _see_other(f"/c/{child.id}")
+
+    row = conv.message(message_id)
+    if row is None:
+        await quart.flash("That message is not in this conversation.", "danger")
         return _see_other(back)
-    cut = conv.last_id()
-    child = conv.fork(f"{conv.title} · {prompt.title}", prompt.title, prompt.text, cut)
-    _LOGGER.info(f"Fork conversation={conv.id} child={child.id} cut={cut} prompt={name}")
-    return _see_other(f"/c/{child.id}")
+    if row.role == "assistant":
+        child = conv.fork(title, prompt_name, prompt_text, row.id)
+        _LOGGER.info(f"Fork conversation={conv.id} child={child.id} cut={row.id} prompt={choice}")
+        await quart.flash(
+            f"Forked from #{conv.id} at message {row.id}. "
+            "The model for the first new turn is chosen below.",
+            "info",
+        )
+        return _see_other(f"/c/{child.id}?at={row.id}")
+
+    model_id = (form.get("model") or "").strip()
+    if find_model(cfg, model_id) is None:
+        await quart.flash(f"Unknown model: {model_id}", "danger")
+        return _see_other(back)
+    raw_tail = APP.compactor.raw_tail
+    # The request as it stood when this line was first sent, under the
+    # chosen prompt, and without the tweak when the prompt changes.
+    messages = conv.gather(
+        row.content, omit_from=row.id, raw_tail=raw_tail, tweak=conv.kept_tweak(prompt_text),
+    )
+    messages[0]["content"] = prompt_text
+    _LOGGER.info(
+        f"Fork conversation={conv.id} message={row.id} model={model_id} "
+        f"prompt={choice} history={_history_count(messages)}"
+    )
+    child = conv.fork(title, prompt_name, prompt_text, row.id)
+    try:
+        result = await openrouter.complete(cfg, model_id, messages, transport=APP.http_transport)
+    except (openrouter.MissingKey, openrouter.OpenRouterError) as e:
+        _LOGGER.warning(f"Fork child={child.id} made, reply failed: {e}")
+        await quart.flash(f"Forked, but the reply was not written: {e}", "warning")
+        return _see_other(f"/c/{child.id}?at={row.id}")
+    dbmod.db().c_insert_message.perform(
+        child.id, "assistant", result.text, model_id, dbmod.now_local(), result.prompt_tokens,
+    )
+    _LOGGER.info(f"Fork committed child={child.id}")
+    return _see_other(f"/c/{child.id}?at={row.id}")
 
 
 @APP.post("/c/<int:conversation_id>/do-regenerate")

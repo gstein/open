@@ -104,6 +104,36 @@
     });
   });
 
+  // The fork modal. The opener names the message, if any, and its role;
+  // the words, the model field and the button follow from that. A fork
+  // at a user line writes the reply now, so only it offers a model.
+  var forkModal = document.getElementById("fork-modal");
+  var forkIntro = {
+    duplicate: "A new conversation with this whole log, under the persona you choose. " +
+      "The next turn uses that persona plus this log; one that contradicts the log fights it.",
+    user: "A new conversation cut at this line. The model you choose writes its reply now, " +
+      "under the persona you choose.",
+    assistant: "A new conversation cut at this reply. Your next line starts it, and you " +
+      "choose the model then."
+  };
+  forkModal.addEventListener("show.bs.modal", function (event) {
+    var opener = event.relatedTarget;
+    var message = opener.dataset.message || "";
+    var kind = message ? opener.dataset.role : "duplicate";
+    document.getElementById("fork-message").value = message;
+    document.getElementById("fork-title").textContent =
+      message ? "Fork from message " + message : "Duplicate this conversation";
+    document.getElementById("fork-intro").textContent = forkIntro[kind];
+    document.getElementById("fork-model-field").classList.toggle("d-none", kind !== "user");
+    var model = document.getElementById("fork-model");
+    model.disabled = kind !== "user";
+    model.value = document.getElementById("model").value;
+    document.getElementById("fork-submit").textContent = message ? "Fork" : "Duplicate";
+  });
+  document.getElementById("fork-form").addEventListener("submit", function () {
+    document.getElementById("fork-submit").disabled = true;
+  });
+
   // Opening a tool puts the cursor in its field.
   document.getElementById("tools").addEventListener("shown.bs.collapse", function (event) {
     var field = event.target.querySelector(".tool-focus");

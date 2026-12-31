@@ -131,7 +131,7 @@ async def test_flow(tmp_path, prompts_dir):
         body = await missing.get_data(as_text=True)
         assert "Unknown system prompt" in body
 
-        forked = await client.post("/c/1/do-fork-prompt", form={
+        forked = await client.post("/c/1/do-fork", form={
             "prompt_name": "terse",
         })
         assert forked.status_code == 303
@@ -415,6 +415,151 @@ async def test_edit(tmp_path, prompts_dir):
         assert after == before
 
 
+async def test_fork(tmp_path, prompts_dir):
+    """The fork modal's cases: duplicate, fork at a reply, fork at a user line."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        if body["messages"][-1]["content"] == "fail":
+            return httpx.Response(500, text="nope")
+        return httpx.Response(200, json={
+            "model": body["model"],
+            "choices": [{"message": {"role": "assistant", "content": "forked reply"}}],
+            "usage": {"prompt_tokens": 13},
+        })
+
+    def log(conversation_id):
+        return [row.content for row in Conversation.load(conversation_id).display_messages()]
+
+    def child_of(response, focus):
+        assert response.status_code == 303
+        location = response.headers["Location"]
+        assert location.endswith(f"?at={focus}")
+        return int(location.split("/c/")[1].split("?")[0])
+
+    app = make_app(tmp_path / "chats.db", httpx.MockTransport(handler), prompts_dir)
+    async with app.test_client() as client:
+        conv = Conversation.create("Chat", "Helpful", "Be helpful.", tweak="Stay dry.")
+        one = insert_message(conv.id, "user", "one")
+        _ = insert_message(conv.id, "assistant", "two", "openai/gpt-4o-mini")
+        three = insert_message(conv.id, "user", "three")
+        four = insert_message(conv.id, "assistant", "four", "openai/gpt-4o-mini")
+        fail = insert_message(conv.id, "user", "fail")
+        omega = insert_message(conv.id, "assistant", "omega", "openai/gpt-4o-mini")
+
+        page = await (await client.get(f"/c/{conv.id}")).get_data(as_text=True)
+        assert f'action="/c/{conv.id}/do-fork"' in page
+        assert 'id="tool-fork"' not in page
+        assert "Duplicate this conversation" in page
+        assert "Keep Helpful" in page
+        assert f'data-message="{three}" data-role="user"' in page
+        assert f'data-message="{four}" data-role="assistant"' in page
+
+        # Duplicate under the same prompt: the whole log, the tweak kept, nothing sent.
+        dup = await client.post(f"/c/{conv.id}/do-fork", form={"prompt_name": "prior"})
+        assert dup.status_code == 303
+        dup_id = int(dup.headers["Location"].rsplit("/", 1)[1])
+        dup_row = dbmod.db().q_conversation.first_row(dup_id)
+        assert dup_row.fork_message_id == omega
+        assert dup_row.title == "Chat · fork"
+        assert dup_row.prompt_text == "Be helpful."
+        assert dup_row.tweak == "Stay dry."
+        assert log(dup_id) == ["one", "two", "three", "four", "fail", "omega"]
+        assert seen == []
+
+        # Fork at a reply: cut there, nothing sent, and the child's page says
+        # the model for the first new turn is chosen below.
+        at_reply = await client.post(f"/c/{conv.id}/do-fork", form={
+            "prompt_name": "terse",
+            "message_id": str(four),
+        })
+        reply_child = child_of(at_reply, four)
+        reply_row = dbmod.db().q_conversation.first_row(reply_child)
+        assert reply_row.fork_message_id == four
+        assert reply_row.title == "Chat · Terse"
+        assert reply_row.prompt_text == "Be brief."
+        assert reply_row.tweak is None
+        assert log(reply_child) == ["one", "two", "three", "four"]
+        child_page = await (await client.get(at_reply.headers["Location"])).get_data(as_text=True)
+        assert "alert-info" in child_page
+        assert f"Forked from #{conv.id} at message {four}." in child_page
+        assert "The model for the first new turn is chosen below." in child_page
+        assert seen == []
+
+        # Fork at a user line: the chosen model writes the reply now, under
+        # the chosen prompt, and a new prompt drops the tweak from the request.
+        at_user = await client.post(f"/c/{conv.id}/do-fork", form={
+            "prompt_name": "terse",
+            "message_id": str(three),
+            "model": "openai/gpt-4o",
+        })
+        user_child = child_of(at_user, three)
+        user_row = dbmod.db().q_conversation.first_row(user_child)
+        assert user_row.fork_message_id == three
+        assert user_row.tweak is None
+        assert len(seen) == 1
+        assert seen[0]["model"] == "openai/gpt-4o"
+        assert seen[0]["messages"] == [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"},
+        ]
+        assert log(user_child) == ["one", "two", "three", "forked reply"]
+        written = list(Conversation.load(user_child).display_messages())[-1]
+        assert written.conversation_id == user_child
+        assert written.model == "openai/gpt-4o"
+        assert written.prompt_tokens == 13
+
+        # Keeping the prompt keeps the tweak, in the row and in the request.
+        kept = await client.post(f"/c/{conv.id}/do-fork", form={
+            "prompt_name": "prior",
+            "message_id": str(three),
+            "model": "openai/gpt-4o-mini",
+        })
+        kept_child = child_of(kept, three)
+        assert dbmod.db().q_conversation.first_row(kept_child).tweak == "Stay dry."
+        assert seen[1]["messages"] == [
+            {"role": "system", "content": "Be helpful."},
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "system", "content": "Stay dry."},
+            {"role": "user", "content": "three"},
+        ]
+
+        # A failed call leaves the fork standing, with a warning on its page.
+        failed = await client.post(f"/c/{conv.id}/do-fork", form={
+            "prompt_name": "prior",
+            "message_id": str(fail),
+            "model": "openai/gpt-4o-mini",
+        })
+        failed_child = child_of(failed, fail)
+        assert log(failed_child) == ["one", "two", "three", "four", "fail"]
+        failed_page = await (await client.get(failed.headers["Location"])).get_data(as_text=True)
+        assert "alert-warning" in failed_page
+        assert "Forked, but the reply was not written:" in failed_page
+
+        # A message not in this log, and an unknown model, make no conversation.
+        dbmod.db().q_conversations.perform()
+        before = len(dbmod.db().q_conversations.fetchall())
+        missing = await client.post(f"/c/{conv.id}/do-fork", form={
+            "prompt_name": "prior",
+            "message_id": str(omega + 1),
+        }, follow_redirects=True)
+        assert "not in this conversation" in await missing.get_data(as_text=True)
+        no_model = await client.post(f"/c/{conv.id}/do-fork", form={
+            "prompt_name": "prior",
+            "message_id": str(one),
+            "model": "nope/nope",
+        }, follow_redirects=True)
+        assert "Unknown model" in await no_model.get_data(as_text=True)
+        dbmod.db().q_conversations.perform()
+        assert len(dbmod.db().q_conversations.fetchall()) == before
+        assert len(seen) == 3
+
+
 async def test_tweak(tmp_path, prompts_dir):
     """A tweak is a second system message. The stored prompt stays locked."""
     capture = Capture()
@@ -459,7 +604,7 @@ async def test_tweak(tmp_path, prompts_dir):
         assert len(capture.body["messages"]) == 2
         assert "Stop the tic." not in capture.body["messages"][1]["content"]
 
-        forked = await client.post("/c/1/do-fork-prompt", form={
+        forked = await client.post("/c/1/do-fork", form={
             "prompt_name": "terse",
         })
         assert forked.status_code == 303

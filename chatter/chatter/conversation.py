@@ -177,6 +177,13 @@ class Conversation:
             return row.id
         return None
 
+    def message(self, message_id):
+        """The row with this id, or None when it is not in this log."""
+        for row in self.messages():
+            if row.id == message_id:
+                return row
+        return None
+
     def before_reply(self, message_id):
         """The user message that produced an assistant reply.
 
