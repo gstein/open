@@ -63,7 +63,7 @@ raw", "first level", "working window", assistants and users as nouns.
 
 ## Working rules
 
-- Everything under `prompts/` except `helpful.md` is private. Never
+- Everything under `prompts/` except `john.md` is private. Never
   read, print, grep the contents of, or copy those files. Listing
   names and sizes is fine. Conversation text and digest text are
   private too: prefer counts and sizes, and never put either in code,
