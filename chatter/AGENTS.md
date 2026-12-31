@@ -4,6 +4,12 @@ A local chat server: Quart, ezt templates, SQLite, httpx to OpenRouter.
 One user. Compaction folds old messages into smaller digests so the
 request to the chat model keeps fitting. This file fixes the words.
 
+The chat is small; compaction is most of the code, and the reason it has
+a page of its own. [docs/compact.md](docs/compact.md) explains why it is
+built the way it is: ranges, anchors, priors, the raw tail, what gather
+sends, and how the page measures it. Read that before touching anything
+it describes.
+
 ## Glossary
 
 Use these words, in code, comments, docstrings, page text, commit
@@ -36,6 +42,8 @@ code disagrees with this list, the list is right and the code is behind.
 | **reply** | An assistant message. |
 | **user line** | A user message. |
 | **conversation**, **fork**, **cut** | A fork is a conversation cut from another at a message. Messages stay on the conversation that wrote them. |
+| **persona** | A prompt file in `prompts/`: the title in its front matter and the system prompt below. What a conversation is created from, and copied onto its row. |
+| **character** | A figure inside the conversation, in the persona's text or arriving as the story goes. The extract tool drafts a character sheet for one, to become a persona. |
 | **health** | The compaction page's chart of every L1 digest: its size as a share of the replies it folded, its repeated share, and its state. One column per digest, then one per ready range and one for the raw tail. |
 | **review** | The compaction page's panel showing one digest beside its prior and its range, with the facts row. "Review a digest." |
 | **carried over** | An item in a digest's list that is identical to an item in the prior's list of the same name. The review greys it. |
