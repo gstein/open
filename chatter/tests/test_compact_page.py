@@ -733,6 +733,9 @@ async def test_review_panel(tmp_path, prompts_dir):
         assert f"Folded into the L2 digest on message {ids[3]}.</title>" in newest
         assert 'class="bar flag"' in newest  # the first digest is larger than its reply
         assert 'class="strip c-l2"' in newest
+        # The tables under Details link each anchor to its digest's review.
+        assert f'<a href="/c/{conv.id}/compact?digest={first}">{ids[1]}</a>' in newest
+        assert f'<a href="/c/{conv.id}/compact?digest={l2}">{ids[3]}</a>' in newest
         assert "Raw tail: 0 messages" not in newest
         assert 'id="review"' in newest
         assert f"Review: L2 digest on message {ids[3]}" in newest

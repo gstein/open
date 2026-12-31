@@ -645,6 +645,8 @@ def render_page(conv, digest_id=None):
         health_mod.columns(report, digests, compactor.l2_range_digests),
         f"/c/{conv.id}/compact?digest=",
     )
+    link = f"/c/{conv.id}/compact?digest="
+    ids = {(d.layer, d.anchor_id): d.id for d in digests}
     l1_digests = []
     for digest in report.l1_digests:
         if digest.folded_chars:
@@ -653,6 +655,7 @@ def render_page(conv, digest_id=None):
             percent = "n/a"
         l1_digests.append(Box(
             anchor_id=digest.anchor_id,
+            href=f"{link}{ids[1, digest.anchor_id]}",
             folded=digest.folded,
             folded_chars=commas(digest.folded_chars),
             text=commas(digest.text_chars),
@@ -662,6 +665,7 @@ def render_page(conv, digest_id=None):
     for digest in report.l2_digests:
         l2_digests.append(Box(
             anchor_id=digest.anchor_id,
+            href=f"{link}{ids[2, digest.anchor_id]}",
             l1_count=commas(digest.l1_count),
             user_lines=commas(digest.user_lines),
             raw=commas(digest.raw_chars),

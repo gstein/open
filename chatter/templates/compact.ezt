@@ -352,7 +352,7 @@
       <tbody>
 [for stats.l1_digests]
         <tr>
-          <td>[stats.l1_digests.anchor_id]</td>
+          <td><a href="[stats.l1_digests.href]">[stats.l1_digests.anchor_id]</a></td>
           <td class="text-end">[stats.l1_digests.folded]</td>
           <td class="text-end">[stats.l1_digests.folded_chars]</td>
           <td class="text-end">[stats.l1_digests.text]</td>
@@ -385,7 +385,7 @@
       <tbody>
 [for stats.l2_digests]
         <tr>
-          <td>[stats.l2_digests.anchor_id]</td>
+          <td><a href="[stats.l2_digests.href]">[stats.l2_digests.anchor_id]</a></td>
           <td class="text-end">[stats.l2_digests.l1_count]</td>
           <td class="text-end">[stats.l2_digests.user_lines]</td>
           <td class="text-end">[stats.l2_digests.raw]</td>
