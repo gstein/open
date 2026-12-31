@@ -23,6 +23,7 @@ from chatter import db as dbmod
 from chatter import openrouter
 from chatter import pages
 from chatter import prompts
+from chatter import review
 from chatter.conversation import Conversation
 
 
@@ -1847,6 +1848,135 @@ async def test_tweak():
             assert 'title="No tweak."' in parent
 
 
+def test_review_functions():
+    """Phrases, the repeated share, carried-over items and the facts row."""
+    a = json.dumps({"present": ["ann"], "where": "kitchen", "clock": "",
+                    "changed": ["one two three four five six", "sat down"]})
+    b = json.dumps({"present": ["ann", "bob"], "where": "hall", "clock": "",
+                    "changed": ["sat down", "two three four five six seven"]})
+    assert review.phrases("one two three four five six") == {
+        "one two three four five", "two three four five six",
+    }
+    assert review.phrases("short") == set()
+    assert review.repeated(a, None) is None
+    assert review.repeated("short", a) is None
+    assert review.repeated(a, a) == 1.0
+    # Phrases run across the fields, as the strings are joined in order.
+    assert review.repeated(b, a) == 1 / 7
+    eight = json.dumps({"changed": ["one two three four five six seven eight"]})
+    other = json.dumps({"changed": ["one two three four five six nine ten"]})
+    assert review.repeated(other, eight) == 0.5
+
+    fields = review.fields(b, a)
+    assert [field.name for field in fields] == ["present", "where", "clock", "changed"]
+    assert fields[1].line == "hall" and fields[1].entries == []
+    assert fields[3].line is None
+    assert [(item.text, item.carried) for item in fields[3].entries] == [
+        ("sat down", True), ("two three four five six seven", False),
+    ]
+    assert [(item.text, item.carried) for item in fields[0].entries] == [
+        ("ann", True), ("bob", False),
+    ]
+    assert review.carried_count(fields) == 2
+    assert review.carried_count(review.fields(b)) == 0
+    assert review.fields("not json")[0].line == "not json"
+
+    facts = review.facts(1000, 250, 0.3, 4)
+    assert [fact.label for fact in facts] == [
+        "Folded → digest", "Digest / folded", "Repeated from prior", "Tokens saved",
+    ]
+    assert facts[0].value == "1,000 → 250 chars"
+    assert facts[1].value == "25.0%" and not facts[1].flagged
+    assert facts[2].value == "30%" and not facts[2].flagged
+    assert facts[3].value == "~188" and not facts[3].flagged
+    flagged = review.facts(1000, 950, 0.75, 4)
+    assert flagged[1].value == "95.0% (no saving)" and flagged[1].flagged
+    assert flagged[2].flagged
+    none = review.facts(100, 120, None, 4)
+    assert none[2].value == "no prior"
+    assert none[3].value == "none" and none[3].flagged
+    assert review.facts(0, 5, None, 4)[1].value == "n/a"
+
+
+async def test_review_panel():
+    """The page reviews the newest digest, steps through all of them, and shows an L2 range."""
+    with tempfile.TemporaryDirectory() as tmp:
+        prompts_dir = Path(tmp) / "prompts"
+        prompts_dir.mkdir()
+        (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nBe helpful.\n")
+        app = make_app(
+            Path(tmp) / "chats.db",
+            httpx.MockTransport(lambda request: httpx.Response(500)),
+            prompts_dir,
+        )
+
+        async def page(conversation_id, query=""):
+            response = await client.get(f"/c/{conversation_id}/compact{query}")
+            assert response.status_code == 200
+            return await response.get_data(as_text=True)
+
+        async with app.test_client() as client:
+            empty = Conversation.create("Empty", "Helpful", "Be helpful.")
+            assert 'id="review"' not in await page(empty.id)
+
+            conv = Conversation.create("Chat", "Helpful", "Be helpful.")
+            ids = []
+            for n in range(1, 5):
+                ids.append(_insert(conv.id, "user", f"line {n}"))
+                ids.append(_insert(conv.id, "assistant", f"reply {n} " * 20, "m"))
+            # Longer than the reply it folds, so the oldest review shows the flags.
+            first_text = _l1(changed=["stood up", "one two three four five six seven " * 5])
+            second_text = _l1(where="hall", changed=["stood up", "left the room"])
+            first = _digest(1, ids[0], ids[1], first_text)
+            second = _digest(1, ids[2], ids[3], second_text, prior_id=first)
+            l2_text = _l2(changed=["stood up"])
+            l2 = _digest(2, ids[0], ids[3], l2_text)
+
+            newest = await page(conv.id)
+            assert 'id="review"' in newest
+            assert f"Review: L2 digest on message {ids[3]}" in newest
+            assert ">newest<" in newest
+            assert "3 of 3" in newest
+            assert f'href="/c/{conv.id}/compact?digest={second}"' in newest
+            assert 'aria-label="Next digest"' not in newest
+            assert "Opening: no prior." in newest
+            assert "2 user lines, 2 replies" in newest
+            assert f"L1 digest on message {ids[1]}" in newest
+            assert f"L1 digest on message {ids[3]}" in newest
+            assert "reply 1 reply 1" not in newest
+            folded = len("line 1") + len("line 2") + len(first_text) + len(second_text)
+            assert f"{folded:,} → {len(l2_text):,} chars" in newest
+            assert "no prior" in newest
+
+            middle = await page(conv.id, f"?digest={second}")
+            assert f"Review: L1 digest on message {ids[3]}" in middle
+            assert ">newest<" not in middle
+            assert "2 of 3" in middle
+            assert f'href="/c/{conv.id}/compact?digest={first}"' in middle
+            assert f'href="/c/{conv.id}/compact?digest={l2}"' in middle
+            assert f"L1 digest on message {ids[1]}</span>" in middle
+            assert "1 user lines, 1 replies" in middle
+            assert "reply 2 reply 2" in middle
+            assert "2 carried over" in middle  # ann in present, stood up in changed
+            assert '<li class="carried">stood up <span class="badge text-bg-light border">carried over</span></li>' in middle
+            assert "<li>left the room</li>" in middle
+            assert f"{len('reply 2 ' * 20):,} → {len(second_text):,} chars" in middle
+            assert "no prior" not in middle
+
+            oldest = await page(conv.id, f"?digest={first}")
+            assert "1 of 3" in oldest
+            assert 'aria-label="Previous digest"' not in oldest
+            assert "Opening: no prior." in oldest
+            assert "carried over" not in oldest
+            assert "(no saving)" in oldest
+            assert 'class="fw-semibold text-danger">none<' in oldest
+            assert "text-danger" not in middle
+
+            unknown = await page(conv.id, "?digest=999")
+            assert "3 of 3" in unknown
+            assert "3 of 3" in await page(conv.id, "?digest=x")
+
+
 def test_compaction_tables():
     """The tables exist, a range is stored once, and last_id alone finds it."""
     import sqlite3
@@ -1926,6 +2056,8 @@ def main():
     asyncio.run(test_do_l2())
     asyncio.run(test_edit())
     asyncio.run(test_tweak())
+    test_review_functions()
+    asyncio.run(test_review_panel())
     print("ok")
 
 

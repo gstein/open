@@ -99,6 +99,14 @@ class Conversation:
             slot["l1" if digest.layer == 1 else "l2"] = digest
         return out
 
+    def digests(self):
+        """Every digest this conversation applies, oldest anchor first, L1 before L2 on one anchor."""
+        out = []
+        for slot in self._applicable().values():
+            out.extend(digest for digest in (slot.l1, slot.l2) if digest is not None)
+        out.sort(key=lambda digest: (digest.anchor_id, digest.layer))
+        return out
+
     @classmethod
     def load(cls, conversation_id):
         row = dbmod.db().q_conversation.first_row(conversation_id)

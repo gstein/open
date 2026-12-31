@@ -14,6 +14,7 @@ from box import Box
 
 from chatter import APP
 from chatter import budget as budget_mod
+from chatter import review as review_mod
 from chatter.conversation import Conversation
 from chatter.pages import find_model
 from chatter.pages import page_data
@@ -507,7 +508,95 @@ def forecast_line(report, plan):
     return " ".join(parts)
 
 
-def render_page(conv):
+def _display_fields(digest_fields):
+    """review.fields() with its booleans made ezt booleans."""
+    return [
+        Box(
+            name=field.name,
+            line=field.line,
+            entries=[Box(text=entry.text, carried=ezt.boolean(entry.carried)) for entry in field.entries],
+        )
+        for field in digest_fields
+    ]
+
+
+def review(conv, digest_id=None):
+    """The review panel for one digest, or None when the conversation has none.
+
+    digest_id picks a digest; unknown or None means the newest. The range
+    pane lists the messages of the digest's range oldest first: for an L1
+    digest the user lines and replies as written; for an L2 digest the
+    user lines and, at each anchor, the L1 digest in place of its reply.
+    The folded size follows compaction_report: reply characters for an L1
+    digest, user line and L1 digest characters for an L2 digest.
+    """
+    digests = conv.digests()
+    if not digests:
+        return None
+    index = len(digests) - 1
+    for i, digest in enumerate(digests):
+        if digest.id == digest_id:
+            index = i
+            break
+    digest = digests[index]
+    by_id = {d.id: d for d in digests}
+    prior = digest.prior_id and by_id.get(digest.prior_id)
+    prior_text = prior and prior.text
+    l1_at = {d.anchor_id: d for d in digests if d.layer == 1}
+
+    rows = [
+        row for row in conv.messages()
+        if digest.first_id <= row.id <= digest.anchor_id
+    ]
+    rows.reverse()
+    items = []
+    user_lines = replies = folded_chars = 0
+    for row in rows:
+        if row.role == "user":
+            user_lines += 1
+            items.append(Box(kind="user", text=row.content, fields=[]))
+            if digest.layer == 2:
+                folded_chars += len(row.content)
+            continue
+        replies += 1
+        l1 = l1_at.get(row.id) if digest.layer == 2 else None
+        if l1 is not None:
+            folded_chars += len(l1.text)
+            items.append(Box(
+                kind="l1",
+                text=f"L1 digest on message {row.id}",
+                fields=_display_fields(review_mod.fields(l1.text)),
+            ))
+        else:
+            if digest.layer == 1:
+                folded_chars += len(row.content)
+            items.append(Box(kind="reply", text=row.content, fields=[]))
+
+    digest_fields = review_mod.fields(digest.text, prior_text)
+    carried = review_mod.carried_count(digest_fields)
+    share = review_mod.repeated(digest.text, prior_text)
+    facts = [
+        Box(label=fact.label, value=fact.value, flagged=ezt.boolean(fact.flagged))
+        for fact in review_mod.facts(folded_chars, len(digest.text), share, CHARS_PER_TOKEN)
+    ]
+    link = f"/c/{conv.id}/compact?digest="
+    return Box(
+        title=f"L{digest.layer} digest on message {digest.anchor_id}",
+        position=f"{index + 1} of {len(digests)}",
+        newest=ezt.boolean(index == len(digests) - 1),
+        prev=f"{link}{digests[index - 1].id}" if index > 0 else None,
+        next=f"{link}{digests[index + 1].id}" if index < len(digests) - 1 else None,
+        facts=facts,
+        prior=_display_fields(review_mod.fields(prior_text)) if prior else None,
+        prior_title=f"L{prior.layer} digest on message {prior.anchor_id}" if prior else None,
+        range=items,
+        range_note=f"{commas(user_lines)} user lines, {commas(replies)} replies",
+        fields=_display_fields(digest_fields),
+        carried_note=f"{commas(carried)} carried over" if carried else None,
+    )
+
+
+def render_page(conv, digest_id=None):
     cfg = APP.cfg
     compactor = APP.compactor
     report = compaction_report(
@@ -652,6 +741,7 @@ def render_page(conv):
         can_run=ezt.boolean(report.state == "ready"),
         can_l2=ezt.boolean(report.l2_remaining),
         idle=ezt.boolean(report.state != "ready" and not report.l2_remaining),
+        review=review(conv, digest_id),
     )
     page = page_data(title=f"Compaction · {conv.title}", conv=conv, stats=stats)
     return render_template("compact.ezt", page)
@@ -699,7 +789,8 @@ async def compact_dashboard(conversation_id: int):
     conv = Conversation.load(conversation_id)
     if conv is None:
         return "No such conversation", 404
-    return render_page(conv)
+    wanted = quart.request.args.get("digest", "")
+    return render_page(conv, int(wanted) if wanted.isdigit() else None)
 
 
 @APP.post("/do-compact")

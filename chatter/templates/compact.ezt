@@ -16,6 +16,12 @@
   .budget .grid { stroke: #e9ecef; }
   .budget .marker { stroke: #212529; stroke-dasharray: 4 3; }
   .key { display: inline-block; width: .75rem; height: .75rem; border-radius: 2px; margin-right: .35rem; vertical-align: -1px; }
+  .pane { height: 320px; overflow: auto; border: 1px solid var(--bs-border-color); border-radius: .375rem; padding: .75rem; font-size: .9rem; }
+  .pane p, .pane li { white-space: pre-wrap; }
+  .pane li { margin-bottom: .4rem; }
+  .pane .field { color: #5c636a; font-size: .8rem; text-transform: uppercase; letter-spacing: .02em; margin-top: .5rem; }
+  .carried { color: #6c757d; }
+  .msg-u { color: #5c636a; }
 </style>
 
 <div class="d-flex align-items-baseline gap-3 mb-3">
@@ -80,6 +86,118 @@
 [end]
 <p id="compact-live" class="d-none" role="status"></p>
 <ul id="compact-log" class="mb-4"></ul>
+
+[if-any stats.review]
+  <section class="mb-4" id="review">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <h2 class="h5 mb-0">Review: [stats.review.title]</h2>
+      [if-any stats.review.newest]
+        <span class="badge text-bg-light border">newest</span>
+      [end]
+      <span class="small text-muted">[stats.review.position]</span>
+      <div class="btn-group btn-group-sm">
+        [if-any stats.review.prev]
+          <a class="btn btn-outline-secondary" href="[stats.review.prev]" aria-label="Previous digest">&lsaquo;</a>
+        [else]
+          <span class="btn btn-outline-secondary disabled" aria-disabled="true">&lsaquo;</span>
+        [end]
+        [if-any stats.review.next]
+          <a class="btn btn-outline-secondary" href="[stats.review.next]" aria-label="Next digest">&rsaquo;</a>
+        [else]
+          <span class="btn btn-outline-secondary disabled" aria-disabled="true">&rsaquo;</span>
+        [end]
+      </div>
+    </div>
+    <div class="d-flex flex-wrap gap-4 mb-3">
+      [for stats.review.facts]
+        <div>
+          <div class="small text-muted">[stats.review.facts.label]</div>
+          <div class="fw-semibold[if-any stats.review.facts.flagged] text-danger[end]">[stats.review.facts.value]</div>
+        </div>
+      [end]
+    </div>
+    <div class="row g-3">
+      <div class="col-lg-3">
+        <div class="fw-semibold mb-1">
+          Prior digest
+          [if-any stats.review.prior_title]
+            <span class="text-muted fw-normal small">[stats.review.prior_title]</span>
+          [end]
+        </div>
+        <div class="pane">
+          [if-any stats.review.prior]
+            [for stats.review.prior]
+              <div class="field">[stats.review.prior.name]</div>
+              [if-any stats.review.prior.line]
+                <p class="mb-1">[stats.review.prior.line]</p>
+              [else]
+                <ul class="ps-3 mb-1">
+                  [for stats.review.prior.entries]
+                    <li>[stats.review.prior.entries.text]</li>
+                  [end]
+                </ul>
+              [end]
+            [end]
+          [else]
+            <p class="text-muted small mb-0">Opening: no prior.</p>
+          [end]
+        </div>
+      </div>
+      <div class="col-lg-5">
+        <div class="fw-semibold mb-1">Range <span class="text-muted fw-normal">[stats.review.range_note]</span></div>
+        <div class="pane">
+          [for stats.review.range]
+            [is stats.review.range.kind "user"]
+              <p class="msg-u mb-2"><b>You</b> [stats.review.range.text]</p>
+            [else]
+              [is stats.review.range.kind "l1"]
+                <div class="mb-2 border-start ps-2">
+                  <div class="small text-muted">[stats.review.range.text]</div>
+                  [for stats.review.range.fields]
+                    <div class="field">[stats.review.range.fields.name]</div>
+                    [if-any stats.review.range.fields.line]
+                      <p class="mb-1">[stats.review.range.fields.line]</p>
+                    [else]
+                      <ul class="ps-3 mb-1">
+                        [for stats.review.range.fields.entries]
+                          <li>[stats.review.range.fields.entries.text]</li>
+                        [end]
+                      </ul>
+                    [end]
+                  [end]
+                </div>
+              [else]
+                <p class="mb-2">[stats.review.range.text]</p>
+              [end]
+            [end]
+          [end]
+        </div>
+      </div>
+      <div class="col-lg-4">
+        <div class="fw-semibold mb-1">
+          Digest
+          [if-any stats.review.carried_note]
+            <span class="text-muted fw-normal small">[stats.review.carried_note]</span>
+          [end]
+        </div>
+        <div class="pane">
+          [for stats.review.fields]
+            <div class="field">[stats.review.fields.name]</div>
+            [if-any stats.review.fields.line]
+              <p class="mb-1">[stats.review.fields.line]</p>
+            [else]
+              <ul class="ps-3 mb-1">
+                [for stats.review.fields.entries]
+                  <li[if-any stats.review.fields.entries.carried] class="carried"[end]>[stats.review.fields.entries.text][if-any stats.review.fields.entries.carried] <span class="badge text-bg-light border">carried over</span>[end]</li>
+                [end]
+              </ul>
+            [end]
+          [end]
+        </div>
+      </div>
+    </div>
+  </section>
+[end]
 
 <details class="mb-4">
 <summary class="h6 text-uppercase text-muted">Details and settings</summary>
