@@ -282,13 +282,13 @@ async def test_do_compact(tmp_path, prompts_dir):
     app.cfg.compaction.l1_opening_replies = 2
     app.cfg.compaction.l1_range_replies = 2
     async with app.test_client() as client:
-        missing = await client.post("/do-compact", form={"conversation_id": 999})
+        missing = await client.post("/c/999/do-compact", form={})
         assert missing.status_code == 404
 
         short = Conversation.create("Short", "Helpful", "Be helpful.")
         insert_message(short.id, "user", "u1")
         insert_message(short.id, "assistant", "a1", "m", 7)
-        waiting = await client.post("/do-compact", form={"conversation_id": short.id})
+        waiting = await client.post(f"/c/{short.id}/do-compact", form={})
         assert waiting.status_code == 200
         assert await waiting.get_json() == {"reason": "no range is ready"}
         assert seen == []
@@ -303,7 +303,7 @@ async def test_do_compact(tmp_path, prompts_dir):
         second_text = l1_json(clock="the next day")
         replies.extend([first_text, second_text])
 
-        opened = await client.post("/do-compact", form={"conversation_id": conv.id})
+        opened = await client.post(f"/c/{conv.id}/do-compact", form={})
         assert opened.status_code == 200
         opened_body = await opened.get_json()
         assert opened_body["anchor_id"] == reply_ids[1]
@@ -348,7 +348,7 @@ async def test_do_compact(tmp_path, prompts_dir):
         assert prompt_row.name == "_compact_L1.md"
         assert prompt_row.text == "You compact one block."
 
-        continued = await client.post("/do-compact", form={"conversation_id": conv.id})
+        continued = await client.post(f"/c/{conv.id}/do-compact", form={})
         assert continued.status_code == 200
         continued_body = await continued.get_json()
         assert continued_body["anchor_id"] == reply_ids[3]
@@ -373,7 +373,7 @@ async def test_do_compact(tmp_path, prompts_dir):
         insert_message(bad.id, "user", "u2")
         bad_anchor = insert_message(bad.id, "assistant", "a2", "m")
         replies.append("nope")
-        rejected = await client.post("/do-compact", form={"conversation_id": bad.id})
+        rejected = await client.post(f"/c/{bad.id}/do-compact", form={})
         assert rejected.status_code == 200
         assert await rejected.get_json() == {"anchor_id": bad_anchor, "reason": "not JSON"}
         assert stored_digests(bad.id) == {}
@@ -386,7 +386,7 @@ async def test_do_compact(tmp_path, prompts_dir):
         insert_message(held.id, "assistant", "a2", "m")
         calls = len(seen)
         app.compacting.add(held.id)
-        busy = await client.post("/do-compact", form={"conversation_id": held.id})
+        busy = await client.post(f"/c/{held.id}/do-compact", form={})
         assert busy.status_code == 409
         assert await busy.get_json() == {"reason": "already running"}
         assert len(seen) == calls
@@ -412,14 +412,14 @@ async def test_do_l2(tmp_path, prompts_dir):
     app.cfg.compaction.l2_range_digests = 2
     app.cfg.models[0].compact_threshold = 7
     async with app.test_client() as client:
-        missing = await client.post("/do-l2-compact", form={"conversation_id": 999})
+        missing = await client.post("/c/999/do-l2-compact", form={})
         assert missing.status_code == 404
 
         short = Conversation.create("Short", "Helpful", "Be helpful.")
         short_user = insert_message(short.id, "user", "u1")
         only = insert_message(short.id, "assistant", "a1", "m", 7)
         store_digest(1, short_user, only, l1_json())
-        waiting = await client.post("/do-l2-compact", form={"conversation_id": short.id})
+        waiting = await client.post(f"/c/{short.id}/do-l2-compact", form={})
         assert waiting.status_code == 200
         assert await waiting.get_json() == {"reason": "no range is ready"}
         assert seen == []
@@ -459,7 +459,7 @@ async def test_do_l2(tmp_path, prompts_dir):
         first_text = "  " + l2_json() + "\n"
         second_text = l2_json(where="hall")
         replies.extend([first_text, second_text])
-        opened = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
+        opened = await client.post(f"/c/{conv.id}/do-l2-compact", form={})
         assert opened.status_code == 200
         opened_body = await opened.get_json()
         assert opened_body["anchor_id"] == reply_ids[1]
@@ -497,7 +497,7 @@ async def test_do_l2(tmp_path, prompts_dir):
         assert prompt_text_row(first_span.prompt_id).name == "_compact_L2.md"
         assert stored[1, reply_ids[1]].body == stored_l1
 
-        continued = await client.post("/do-l2-compact", form={"conversation_id": conv.id})
+        continued = await client.post(f"/c/{conv.id}/do-l2-compact", form={})
         assert continued.status_code == 200
         continued_body = await continued.get_json()
         assert continued_body["anchor_id"] == reply_ids[3]
@@ -527,7 +527,7 @@ async def test_do_l2(tmp_path, prompts_dir):
         store_digest(1, bad_first - 1, bad_first, stored_l1)
         store_digest(1, bad_anchor - 1, bad_anchor, stored_l1)
         replies.append("nope")
-        rejected = await client.post("/do-l2-compact", form={"conversation_id": bad.id})
+        rejected = await client.post(f"/c/{bad.id}/do-l2-compact", form={})
         assert rejected.status_code == 200
         assert await rejected.get_json() == {"anchor_id": bad_anchor, "reason": "not JSON"}
         assert sorted(stored_digests(bad.id)) == [(1, bad_first), (1, bad_anchor)]
@@ -542,7 +542,7 @@ async def test_do_l2(tmp_path, prompts_dir):
         store_digest(1, bare_first - 1, bare_first, stored_l1)
         store_digest(1, bare_anchor - 1, bare_anchor, stored_l1)
         calls = len(seen)
-        gone = await client.post("/do-l2-compact", form={"conversation_id": bare.id})
+        gone = await client.post(f"/c/{bare.id}/do-l2-compact", form={})
         assert gone.status_code == 200
         gone_body = await gone.get_json()
         assert gone_body["anchor_id"] == bare_anchor
@@ -558,10 +558,10 @@ async def test_do_l2(tmp_path, prompts_dir):
         store_digest(1, held_first - 1, held_first, stored_l1)
         store_digest(1, held_anchor - 1, held_anchor, stored_l1)
         app.compacting.add(held.id)
-        busy = await client.post("/do-l2-compact", form={"conversation_id": held.id})
+        busy = await client.post(f"/c/{held.id}/do-l2-compact", form={})
         assert busy.status_code == 409
         assert await busy.get_json() == {"reason": "already running"}
-        also = await client.post("/do-compact", form={"conversation_id": held.id})
+        also = await client.post(f"/c/{held.id}/do-compact", form={})
         assert also.status_code == 409
         assert (2, held_anchor) not in stored_digests(held.id)
 

@@ -45,9 +45,8 @@
         <li><a class="dropdown-item" href="/c/[conv.id]/compact">Compaction</a></li>
         <li><hr class="dropdown-divider"></li>
         <li>
-          <form method="post" action="/do-delete-conversation"
+          <form method="post" action="/c/[conv.id]/do-delete"
                 onsubmit="return confirm('Delete this conversation?')">
-            <input type="hidden" name="conversation_id" value="[conv.id]">
             <button class="dropdown-item text-danger" type="submit">Delete conversation</button>
           </form>
         </li>
@@ -64,8 +63,7 @@
   <div id="tools">
 
     <div class="collapse" id="tool-tweak" data-bs-parent="#tools">
-      <form method="post" action="/do-tweak" class="d-flex gap-2 pt-2">
-        <input type="hidden" name="conversation_id" value="[conv.id]">
+      <form method="post" action="/c/[conv.id]/do-tweak" class="d-flex gap-2 pt-2">
         <label class="visually-hidden" for="tweak">Prompt tweak</label>
         <textarea class="form-control form-control-sm tool-focus" id="tweak" name="tweak" rows="2">[tweak]</textarea>
         <button class="btn btn-primary btn-sm" type="submit">Save</button>
@@ -73,8 +71,7 @@
     </div>
 
     <div class="collapse" id="tool-rename" data-bs-parent="#tools">
-      <form method="post" action="/do-rename-conversation" class="d-flex gap-2 pt-2">
-        <input type="hidden" name="conversation_id" value="[conv.id]">
+      <form method="post" action="/c/[conv.id]/do-rename" class="d-flex gap-2 pt-2">
         <label class="visually-hidden" for="rename">Title</label>
         <input class="form-control form-control-sm tool-focus" id="rename" name="title" value="[conv.title]">
         <button class="btn btn-primary btn-sm" type="submit">Save</button>
@@ -98,8 +95,7 @@
           Draft a character sheet from this conversation, to fold into a prompt
           <button class="btn-close ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#tool-extract" aria-label="Close"></button>
         </div>
-        <form method="post" action="/do-extract" id="extract-form" class="d-flex align-items-center gap-2">
-          <input type="hidden" name="conversation_id" value="[conv.id]">
+        <form method="post" action="/c/[conv.id]/do-extract" id="extract-form" class="d-flex align-items-center gap-2">
           <label class="visually-hidden" for="character">Character</label>
           <input class="form-control form-control-sm w-auto tool-focus" id="character" name="character" placeholder="Character name" required>
           <button class="btn btn-outline-secondary btn-sm" type="submit" id="extract-button">Extract</button>
@@ -125,8 +121,7 @@
           The next turn uses the new prompt plus this log. A prompt that contradicts the log fights it.
           <button class="btn-close ms-auto" type="button" data-bs-toggle="collapse" data-bs-target="#tool-fork" aria-label="Close"></button>
         </div>
-        <form method="post" action="/do-fork-prompt" class="d-flex gap-2">
-          <input type="hidden" name="conversation_id" value="[conv.id]">
+        <form method="post" action="/c/[conv.id]/do-fork-prompt" class="d-flex gap-2">
           <label class="visually-hidden" for="fork-prompt">System prompt</label>
           <select class="form-select form-select-sm w-auto tool-focus" id="fork-prompt" name="prompt_name">
 [for prompts]
@@ -155,8 +150,7 @@
 [if-any earlier.is_user]
         <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
 [else]
-        <form method="post" action="/do-regenerate" class="d-inline regen-form">
-          <input type="hidden" name="conversation_id" value="[conv.id]">
+        <form method="post" action="/c/[conv.id]/do-regenerate" class="d-inline regen-form">
           <input type="hidden" name="message_id" value="[earlier.id]">
           <input type="hidden" name="model" value="" class="regen-model">
           <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
@@ -166,8 +160,7 @@
       </div>
       <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
 [if-any earlier.is_user]
-      <form method="post" action="/do-edit" class="edit-form d-none mt-2 text-start">
-        <input type="hidden" name="conversation_id" value="[conv.id]">
+      <form method="post" action="/c/[conv.id]/do-edit" class="edit-form d-none mt-2 text-start">
         <input type="hidden" name="message_id" value="[earlier.id]">
         <input type="hidden" name="model" value="" class="edit-model">
         <label class="small text-muted d-block mb-1">System prompt
@@ -198,8 +191,7 @@
 [if-any messages.is_user]
       <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
 [else]
-      <form method="post" action="/do-regenerate" class="d-inline regen-form">
-        <input type="hidden" name="conversation_id" value="[conv.id]">
+      <form method="post" action="/c/[conv.id]/do-regenerate" class="d-inline regen-form">
         <input type="hidden" name="message_id" value="[messages.id]">
         <input type="hidden" name="model" value="" class="regen-model">
         <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
@@ -209,8 +201,7 @@
     </div>
     <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
 [if-any messages.is_user]
-    <form method="post" action="/do-edit" class="edit-form d-none mt-2 text-start">
-      <input type="hidden" name="conversation_id" value="[conv.id]">
+    <form method="post" action="/c/[conv.id]/do-edit" class="edit-form d-none mt-2 text-start">
       <input type="hidden" name="message_id" value="[messages.id]">
       <input type="hidden" name="model" value="" class="edit-model">
       <label class="small text-muted d-block mb-1">System prompt
@@ -235,12 +226,11 @@
 </div>
 </div>
 
-<form method="post" action="/do-send" id="send-form" class="conv-composer sticky-bottom bg-body border-top py-2"
+<form method="post" action="/c/[conv.id]/do-send" id="send-form" class="conv-composer sticky-bottom bg-body border-top py-2"
       data-conversation="[conv.id]">
 [if-any notice]
   <div class="alert alert-danger py-2 mb-2" role="alert">[notice]</div>
 [end]
-  <input type="hidden" name="conversation_id" value="[conv.id]">
   <label class="visually-hidden" for="text">Message</label>
   <textarea class="form-control" id="text" name="text" rows="3" placeholder="Message" required></textarea>
   <div class="d-flex align-items-center gap-2 mt-2">

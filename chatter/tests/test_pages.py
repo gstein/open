@@ -50,8 +50,7 @@ async def test_flow(tmp_path, prompts_dir):
 
         # Editing the file after creation must not change the stored copy.
         (prompts_dir / "helpful.md").write_text("---\ntitle: Helpful\n---\n\nREWRITTEN PROMPT THAT MUST NOT BE SENT\n")
-        sent = await client.post("/do-send", form={
-            "conversation_id": "1",
+        sent = await client.post("/c/1/do-send", form={
             "model": "openai/gpt-4o-mini",
             "text": "Say <b>hi</b>",
         })
@@ -86,8 +85,7 @@ async def test_flow(tmp_path, prompts_dir):
         assert row.prompt_name == "Helpful"
         assert row.title == "Say <b>hi</b>"
 
-        extracted = await client.post("/do-extract", form={
-            "conversation_id": "1",
+        extracted = await client.post("/c/1/do-extract", form={
             "character": "Alice",
         })
         assert extracted.status_code == 200
@@ -103,8 +101,7 @@ async def test_flow(tmp_path, prompts_dir):
         assert len(capture.body["messages"]) == 2
         assert 'value="openai/gpt-4o-mini" selected' in page
 
-        again = await client.post("/do-send", form={
-            "conversation_id": "1",
+        again = await client.post("/c/1/do-send", form={
             "model": "openai/gpt-4o",
             "text": "second",
         })
@@ -121,8 +118,7 @@ async def test_flow(tmp_path, prompts_dir):
         ]
         assert capture.body["model"] == "openai/gpt-4o"
 
-        unknown = await client.post("/do-send", form={
-            "conversation_id": "1",
+        unknown = await client.post("/c/1/do-send", form={
             "model": "nope/nope",
             "text": "no",
         }, follow_redirects=True)
@@ -135,8 +131,7 @@ async def test_flow(tmp_path, prompts_dir):
         body = await missing.get_data(as_text=True)
         assert "Unknown system prompt" in body
 
-        forked = await client.post("/do-fork-prompt", form={
-            "conversation_id": "1",
+        forked = await client.post("/c/1/do-fork-prompt", form={
             "prompt_name": "terse",
         })
         assert forked.status_code == 303
@@ -153,8 +148,7 @@ async def test_flow(tmp_path, prompts_dir):
         assert child_row.fork_message_id == 4
         assert child_row.prompt_text == "Be brief."
 
-        later = await client.post("/do-send", form={
-            "conversation_id": "1",
+        later = await client.post("/c/1/do-send", form={
             "model": "openai/gpt-4o-mini",
             "text": "only on the parent",
         })
@@ -163,8 +157,7 @@ async def test_flow(tmp_path, prompts_dir):
         child_again_html = await child_again.get_data(as_text=True)
         assert "only on the parent" not in child_again_html
 
-        on_child = await client.post("/do-send", form={
-            "conversation_id": "2",
+        on_child = await client.post("/c/2/do-send", form={
             "model": "openai/gpt-4o-mini",
             "text": "on the fork",
         })
@@ -180,8 +173,7 @@ async def test_flow(tmp_path, prompts_dir):
             ("user", "on the fork"),
         ]
 
-        regen = await client.post("/do-regenerate", form={
-            "conversation_id": "1",
+        regen = await client.post("/c/1/do-regenerate", form={
             "message_id": "4",
             "model": "openai/gpt-4o-mini",
         })
@@ -201,38 +193,29 @@ async def test_flow(tmp_path, prompts_dir):
         regen_html = await regen_page.get_data(as_text=True)
         assert "only on the parent" not in regen_html
         assert "on the fork" not in regen_html
-        assert 'action="/do-regenerate"' in regen_html
+        assert 'action="/c/3/do-regenerate"' in regen_html
         assert "Regenerate this reply as a new conversation?" in regen_html
 
-        missing_reply = await client.post("/do-regenerate", form={
-            "conversation_id": "1",
+        missing_reply = await client.post("/c/1/do-regenerate", form={
             "message_id": "1",
             "model": "openai/gpt-4o-mini",
         }, follow_redirects=True)
         missing_html = await missing_reply.get_data(as_text=True)
         assert "not in this conversation" in missing_html
 
-        blocked = await client.post("/do-delete-conversation", form={
-            "conversation_id": "1",
-        }, follow_redirects=True)
+        blocked = await client.post("/c/1/do-delete", form={}, follow_redirects=True)
         blocked_html = await blocked.get_data(as_text=True)
         assert "Delete the fork first" in blocked_html
         assert dbmod.db().q_conversation.first_row(1) is not None
 
-        drop_child = await client.post("/do-delete-conversation", form={
-            "conversation_id": "2",
-        })
+        drop_child = await client.post("/c/2/do-delete", form={})
         assert drop_child.status_code == 303
         assert dbmod.db().q_conversation.first_row(2) is None
-        drop_regen = await client.post("/do-delete-conversation", form={
-            "conversation_id": "3",
-        })
+        drop_regen = await client.post("/c/3/do-delete", form={})
         assert drop_regen.status_code == 303
         assert dbmod.db().q_conversation.first_row(3) is None
 
-        deleted = await client.post("/do-delete-conversation", form={
-            "conversation_id": "1",
-        })
+        deleted = await client.post("/c/1/do-delete", form={})
         assert deleted.status_code == 303
         assert deleted.headers["Location"] == "/"
         assert dbmod.db().q_conversation.first_row(1) is None
@@ -344,13 +327,12 @@ async def test_edit(tmp_path, prompts_dir):
         insert_message(conv.id, "assistant", "four", "openai/gpt-4o-mini")
         page = await client.get(f"/c/{conv.id}")
         html = await page.get_data(as_text=True)
-        assert 'action="/do-edit"' in html
+        assert f'action="/c/{conv.id}/do-edit"' in html
         assert "Prior prompt" in html
         assert 'value="terse"' in html
         assert "Edit this message as a new conversation?" in html
 
-        empty = await client.post("/do-edit", form={
-            "conversation_id": str(conv.id),
+        empty = await client.post(f"/c/{conv.id}/do-edit", form={
             "message_id": str(edited),
             "model": "openai/gpt-4o-mini",
             "prompt_name": "prior",
@@ -359,8 +341,7 @@ async def test_edit(tmp_path, prompts_dir):
         assert "Write a message first." in await empty.get_data(as_text=True)
         assert seen == []
 
-        middle = await client.post("/do-edit", form={
-            "conversation_id": str(conv.id),
+        middle = await client.post(f"/c/{conv.id}/do-edit", form={
             "message_id": str(edited),
             "model": "openai/gpt-4o-mini",
             "prompt_name": "prior",
@@ -397,8 +378,7 @@ async def test_edit(tmp_path, prompts_dir):
             ("assistant", "new reply"),
         ]
 
-        opening = await client.post("/do-edit", form={
-            "conversation_id": str(conv.id),
+        opening = await client.post(f"/c/{conv.id}/do-edit", form={
             "message_id": str(first),
             "model": "openai/gpt-4o",
             "prompt_name": "terse",
@@ -422,8 +402,7 @@ async def test_edit(tmp_path, prompts_dir):
 
         dbmod.db().q_conversations.perform()
         before = [row.id for row in dbmod.db().q_conversations.fetchall()]
-        failed = await client.post("/do-edit", form={
-            "conversation_id": str(conv.id),
+        failed = await client.post(f"/c/{conv.id}/do-edit", form={
             "message_id": str(edited),
             "model": "openai/gpt-4o-mini",
             "prompt_name": "prior",
@@ -449,10 +428,9 @@ async def test_tweak(tmp_path, prompts_dir):
         page = await (await client.get("/c/1")).get_data(as_text=True)
         assert 'title="No tweak."' in page
         assert "link-secondary" in page
-        assert 'action="/do-tweak"' in page
+        assert 'action="/c/1/do-tweak"' in page
 
-        saved = await client.post("/do-tweak", form={
-            "conversation_id": "1",
+        saved = await client.post("/c/1/do-tweak", form={
             "tweak": "  Stop the tic.  ",
         })
         assert saved.status_code == 303
@@ -462,8 +440,7 @@ async def test_tweak(tmp_path, prompts_dir):
         assert "link-body" in page
         assert "Be helpful." in page
 
-        sent = await client.post("/do-send", form={
-            "conversation_id": "1",
+        sent = await client.post("/c/1/do-send", form={
             "model": "openai/gpt-4o-mini",
             "text": "hello",
         })
@@ -475,16 +452,14 @@ async def test_tweak(tmp_path, prompts_dir):
         ]
         assert dbmod.db().q_conversation.first_row(1).prompt_text == "Be helpful."
 
-        extracted = await client.post("/do-extract", form={
-            "conversation_id": "1",
+        extracted = await client.post("/c/1/do-extract", form={
             "character": "Alice",
         })
         assert extracted.status_code == 200
         assert len(capture.body["messages"]) == 2
         assert "Stop the tic." not in capture.body["messages"][1]["content"]
 
-        forked = await client.post("/do-fork-prompt", form={
-            "conversation_id": "1",
+        forked = await client.post("/c/1/do-fork-prompt", form={
             "prompt_name": "terse",
         })
         assert forked.status_code == 303
@@ -497,8 +472,7 @@ async def test_tweak(tmp_path, prompts_dir):
 
         # An edit that keeps the prompt keeps the tweak, in the row and
         # in the request for the edited turn.
-        kept = await client.post("/do-edit", form={
-            "conversation_id": "1",
+        kept = await client.post("/c/1/do-edit", form={
             "message_id": "1",
             "text": "hello again",
             "model": "openai/gpt-4o-mini",
@@ -514,8 +488,7 @@ async def test_tweak(tmp_path, prompts_dir):
         ]
 
         # An edit onto a new prompt drops it from both.
-        dropped = await client.post("/do-edit", form={
-            "conversation_id": "1",
+        dropped = await client.post("/c/1/do-edit", form={
             "message_id": "1",
             "text": "hello anew",
             "model": "openai/gpt-4o-mini",
@@ -528,8 +501,7 @@ async def test_tweak(tmp_path, prompts_dir):
             {"role": "user", "content": "hello anew"},
         ]
 
-        cleared = await client.post("/do-tweak", form={
-            "conversation_id": "1",
+        cleared = await client.post("/c/1/do-tweak", form={
             "tweak": "   ",
         })
         assert cleared.status_code == 303

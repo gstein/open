@@ -16,10 +16,10 @@ from chatter import APP
 from chatter import budget as budget_mod
 from chatter import health as health_mod
 from chatter import review as review_mod
-from chatter.conversation import Conversation
 from chatter.pages import find_model
 from chatter.pages import page_data
 from chatter.pages import render_template
+from chatter.pages import with_conversation
 
 
 def _range_start(rows, i, first_id):
@@ -827,43 +827,33 @@ async def _l2_one(conv):
 
 
 @APP.get("/c/<int:conversation_id>/compact")
-async def compact_dashboard(conversation_id: int):
-    conv = Conversation.load(conversation_id)
-    if conv is None:
-        return "No such conversation", 404
+@with_conversation
+async def compact_dashboard(conv):
     wanted = quart.request.args.get("digest", "")
     return render_page(conv, int(wanted) if wanted.isdigit() else None)
 
 
-@APP.post("/do-compact")
-async def do_compact():
-    form = await quart.request.form
-    conversation_id = int(form.get("conversation_id") or 0)
-    conv = Conversation.load(conversation_id)
-    if conv is None:
-        return "No such conversation", 404
+@APP.post("/c/<int:conversation_id>/do-compact")
+@with_conversation
+async def do_compact(conv):
     running = APP.compacting
-    if conversation_id in running:
+    if conv.id in running:
         return quart.jsonify(reason="already running"), 409
-    running.add(conversation_id)
+    running.add(conv.id)
     try:
         return await _compact_one(conv)
     finally:
-        running.discard(conversation_id)
+        running.discard(conv.id)
 
 
-@APP.post("/do-l2-compact")
-async def do_l2_compact():
-    form = await quart.request.form
-    conversation_id = int(form.get("conversation_id") or 0)
-    conv = Conversation.load(conversation_id)
-    if conv is None:
-        return "No such conversation", 404
+@APP.post("/c/<int:conversation_id>/do-l2-compact")
+@with_conversation
+async def do_l2_compact(conv):
     running = APP.compacting
-    if conversation_id in running:
+    if conv.id in running:
         return quart.jsonify(reason="already running"), 409
-    running.add(conversation_id)
+    running.add(conv.id)
     try:
         return await _l2_one(conv)
     finally:
-        running.discard(conversation_id)
+        running.discard(conv.id)

@@ -103,7 +103,7 @@
     var layer = button.dataset.layer;
     var anchor = button.dataset.anchor;
     var recent = button.dataset.recent;
-    var path = layer === "L2" ? "/do-l2-compact" : "/do-compact";
+    var path = "/c/" + main().dataset.conversation + (layer === "L2" ? "/do-l2-compact" : "/do-compact");
     var started = Date.now();
     var what = layer + " on message " + anchor;
     var tail = (recent ? " " + recent : "") + " You can keep reviewing.";
@@ -133,9 +133,7 @@
       failed(what + " was not stored: " + text + " Nothing changed.", retry);
     }
 
-    var body = new FormData();
-    body.append("conversation_id", main().dataset.conversation);
-    fetch(path, {method: "POST", body: body}).then(function (response) {
+    fetch(path, {method: "POST"}).then(function (response) {
       return response.json().then(function (payload) {
         return {status: response.status, payload: payload};
       }, function () {
