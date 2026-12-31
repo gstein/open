@@ -194,7 +194,7 @@ async def test_flow(tmp_path, prompts_dir):
         assert "only on the parent" not in regen_html
         assert "on the fork" not in regen_html
         assert 'action="/c/3/do-regenerate"' in regen_html
-        assert "Regenerate this reply as a new conversation?" in regen_html
+        assert '<script src="/static/conversation.js"></script>' in regen_html
 
         missing_reply = await client.post("/c/1/do-regenerate", form={
             "message_id": "1",
@@ -330,7 +330,7 @@ async def test_edit(tmp_path, prompts_dir):
         assert f'action="/c/{conv.id}/do-edit"' in html
         assert "Prior prompt" in html
         assert 'value="terse"' in html
-        assert "Edit this message as a new conversation?" in html
+        assert '<script src="/static/conversation.js"></script>' in html
 
         empty = await client.post(f"/c/{conv.id}/do-edit", form={
             "message_id": str(edited),
