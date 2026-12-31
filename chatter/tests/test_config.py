@@ -5,6 +5,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from chatter import db as dbmod
 from chatter import pages
 from chatter import prompts
@@ -17,12 +19,8 @@ def test_validate():
     pages.validate_cfg(cfg())
     bad = cfg()
     bad.compaction.l2_range_digests = 0
-    try:
+    with pytest.raises(SystemExit, match="l2_range_digests"):
         pages.validate_cfg(bad)
-    except SystemExit as e:
-        assert "l2_range_digests" in str(e)
-    else:
-        raise AssertionError("l2_range_digests below 1 should fail")
 
 
 def test_load_prompts():
@@ -39,12 +37,8 @@ def test_load_prompts():
         loaded = prompts.load_prompts(directory)
         assert [p.id for p in loaded] == ["helpful", "terse"]
         (directory / "again.md").write_text("---\ntitle: Helpful\n---\n\nAgain.\n")
-        try:
+        with pytest.raises(SystemExit, match="duplicate prompt title"):
             prompts.load_prompts(directory)
-        except SystemExit as e:
-            assert "duplicate prompt title" in str(e)
-        else:
-            raise AssertionError("duplicate title should fail")
 
 
 def test_compaction_tables():
