@@ -136,8 +136,8 @@ conversation; a second press while one runs is refused.
 ```mermaid
 flowchart TD
   pick["Choose the next ready range"] --> build["Build the request: prior digest and the range"]
-  build --> call["Compaction model, JSON object mode"]
-  call --> check{"Shape check"}
+  build --> model["Compaction model, JSON object mode"]
+  model --> check{"Shape check"}
   check -- fails --> drop["Nothing stored. The reason is shown."]
   check -- passes --> store[("One row in compactions")]
 ```
