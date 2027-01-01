@@ -1,5 +1,5 @@
-// The conversation page. Confirmations and the model for Regenerate and
-// Edit, the copy buttons, short times with a divider per day, the tool
+// The conversation page. The shared Regenerate and Edit forms with their
+// confirmations and model, the copy buttons, short times with a divider per day, the tool
 // panels, the composer with its draft kept across a failed send, and
 // opening the page at the latest user line.
 (function () {
@@ -10,40 +10,47 @@
     el.classList.add(display);
   }
 
-  document.querySelectorAll(".regen-form").forEach(function (regen) {
-    regen.addEventListener("submit", function (event) {
-      if (!confirm("Regenerate this reply as a new conversation? The original stays.")) {
-        event.preventDefault();
-        return;
-      }
-      var chosen = document.getElementById("model");
-      regen.querySelector(".regen-model").value = chosen.value;
-      regen.querySelector("button").disabled = true;
-      show(document.getElementById("sending"), "d-flex");
-    });
+  // One regenerate form for every reply. The reply's button carries the
+  // message id as its own name and value, so it must stay enabled while
+  // the browser reads the form; a flag guards against a second submit.
+  var busy = false;
+  document.getElementById("regen-form").addEventListener("submit", function (event) {
+    if (busy || !confirm("Regenerate this reply as a new conversation? The original stays.")) {
+      event.preventDefault();
+      return;
+    }
+    busy = true;
+    document.getElementById("regen-model").value = document.getElementById("model").value;
+    show(document.getElementById("sending"), "d-flex");
   });
 
+  // One edit form for every user line. Opening moves it under that line,
+  // with the line's text in the box and the persona back at "prior".
+  var editForm = document.getElementById("edit-form");
+  var editText = document.getElementById("edit-text");
   document.querySelectorAll(".edit-open").forEach(function (btn) {
     btn.addEventListener("click", function () {
-      btn.closest(".copy-block").querySelector(".edit-form").classList.remove("d-none");
+      var entry = btn.closest(".copy-block");
+      document.getElementById("edit-message").value = btn.dataset.message;
+      document.getElementById("edit-prompt").value = "prior";
+      editText.value = entry.querySelector(".copy-source").textContent;
+      entry.append(editForm);
+      editForm.classList.remove("d-none");
+      editText.focus();
     });
   });
-  document.querySelectorAll(".edit-cancel").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      btn.closest(".edit-form").classList.add("d-none");
-    });
+  document.getElementById("edit-cancel").addEventListener("click", function () {
+    editForm.classList.add("d-none");
   });
-  document.querySelectorAll(".edit-form").forEach(function (form) {
-    form.addEventListener("submit", function (event) {
-      if (!confirm("Edit this message as a new conversation? The original stays.")) {
-        event.preventDefault();
-        return;
-      }
-      var chosen = document.getElementById("model");
-      form.querySelector(".edit-model").value = chosen.value;
-      form.querySelector("button").disabled = true;
-      show(document.getElementById("sending"), "d-flex");
-    });
+  editForm.addEventListener("submit", function (event) {
+    if (busy || !confirm("Edit this message as a new conversation? The original stays.")) {
+      event.preventDefault();
+      return;
+    }
+    busy = true;
+    document.getElementById("edit-model").value = document.getElementById("model").value;
+    editForm.querySelector("button[type=submit]").disabled = true;
+    show(document.getElementById("sending"), "d-flex");
   });
 
   // Copy buttons: the icon becomes a checkmark (or an X) for two seconds.

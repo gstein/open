@@ -124,85 +124,65 @@
 <details class="earlier mb-3">
   <summary class="divider small text-muted mb-3"><span><i class="bi bi-chevron-right"></i>Earlier messages</span></summary>
   <div class="log">
-[for earlier]
-    <div class="copy-block entry mb-3[if-any earlier.is_user] from-user text-end[end]">
-      <div class="small text-muted">
-        <span class="visually-hidden">[earlier.who]</span>
-        <time>[earlier.created_at]</time>[if-any earlier.model]<span class="model"> · [earlier.model]</span>[end][if-any earlier.prompt_tokens]<span class="ms-1" title="Prompt tokens: [earlier.prompt_tokens]" aria-label="Prompt tokens: [earlier.prompt_tokens]"><i class="bi bi-info-circle"></i></span>[end]
-        <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
-[if-any earlier.is_user]
-        <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
-[else]
-        <form method="post" action="/c/[conv.id]/do-regenerate" class="d-inline regen-form">
-          <input type="hidden" name="message_id" value="[earlier.id]">
-          <input type="hidden" name="model" value="" class="regen-model">
-          <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
-        </form>
-[end]
-        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal" data-message="[earlier.id]" data-role="[if-any earlier.is_user]user[else]assistant[end]" aria-label="Fork from this message" title="Fork from this message"><i class="bi bi-signpost-split"></i></button>
+    [for earlier]
+      <div class="copy-block entry mb-3[if-any earlier.is_user] from-user text-end[end]">
+        <div class="small text-muted">
+          <span class="visually-hidden">[earlier.who]</span>
+          <time>[earlier.created_at]</time>[if-any earlier.model]<span class="model"> · [earlier.model]</span>[end][if-any earlier.prompt_tokens]<span class="ms-1" title="Prompt tokens: [earlier.prompt_tokens]" aria-label="Prompt tokens: [earlier.prompt_tokens]"><i class="bi bi-info-circle"></i></span>[end]
+          <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+          [if-any earlier.is_user]
+            <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-message="[earlier.id]" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
+          [else]
+            <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" form="regen-form" name="message_id" value="[earlier.id]" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+          [end]
+          <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal" data-message="[earlier.id]" data-role="[if-any earlier.is_user]user[else]assistant[end]" aria-label="Fork from this message" title="Fork from this message"><i class="bi bi-signpost-split"></i></button>
+        </div>
+        <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
       </div>
-      <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any earlier.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[earlier.content]</div>
-[if-any earlier.is_user]
-      <form method="post" action="/c/[conv.id]/do-edit" class="edit-form d-none mt-2 text-start">
-        <input type="hidden" name="message_id" value="[earlier.id]">
-        <input type="hidden" name="model" value="" class="edit-model">
-        <label class="small text-muted d-block mb-1">System prompt
-          <select class="form-select form-select-sm w-auto" name="prompt_name">
-            <option value="prior" selected>Prior prompt</option>
-[for prompts]
-            <option value="[prompts.id]">[prompts.title]</option>
-[end]
-          </select>
-        </label>
-        <textarea class="form-control mb-2" name="text" rows="3">[earlier.content]</textarea>
-        <button class="btn btn-primary btn-sm" type="submit">Send edit</button>
-        <button class="btn btn-link btn-sm edit-cancel" type="button">Cancel</button>
-      </form>
-[end]
-    </div>
-[end]
+    [end]
   </div>
 </details>
 [end]
 <div class="log" id="log">
-[for messages]
-  <div class="copy-block entry mb-3[if-any messages.is_user] from-user text-end[end]">
-    <div class="small text-muted">
-      <span class="visually-hidden">[messages.who]</span>
-      <time>[messages.created_at]</time>[if-any messages.model]<span class="model"> · [messages.model]</span>[end][if-any messages.prompt_tokens]<span class="ms-1" title="Prompt tokens: [messages.prompt_tokens]" aria-label="Prompt tokens: [messages.prompt_tokens]"><i class="bi bi-info-circle"></i></span>[end]
-      <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
-[if-any messages.is_user]
-      <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
-[else]
-      <form method="post" action="/c/[conv.id]/do-regenerate" class="d-inline regen-form">
-        <input type="hidden" name="message_id" value="[messages.id]">
-        <input type="hidden" name="model" value="" class="regen-model">
-        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
-      </form>
-[end]
-      <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal" data-message="[messages.id]" data-role="[if-any messages.is_user]user[else]assistant[end]" aria-label="Fork from this message" title="Fork from this message"><i class="bi bi-signpost-split"></i></button>
+  [for messages]
+    <div class="copy-block entry mb-3[if-any messages.is_user] from-user text-end[end]">
+      <div class="small text-muted">
+        <span class="visually-hidden">[messages.who]</span>
+        <time>[messages.created_at]</time>[if-any messages.model]<span class="model"> · [messages.model]</span>[end][if-any messages.prompt_tokens]<span class="ms-1" title="Prompt tokens: [messages.prompt_tokens]" aria-label="Prompt tokens: [messages.prompt_tokens]"><i class="bi bi-info-circle"></i></span>[end]
+        <button class="copy-btn btn btn-link link-secondary btn-sm p-0 ms-1" type="button" aria-label="Copy" title="Copy"><i class="bi bi-clipboard"></i></button>
+        [if-any messages.is_user]
+          <button class="msg-act edit-open btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-message="[messages.id]" aria-label="Edit message" title="Edit message"><i class="bi bi-pencil"></i></button>
+        [else]
+          <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="submit" form="regen-form" name="message_id" value="[messages.id]" aria-label="Regenerate" title="Regenerate"><i class="bi bi-arrow-repeat"></i></button>
+        [end]
+        <button class="msg-act btn btn-link link-secondary btn-sm p-0 ms-1" type="button" data-bs-toggle="modal" data-bs-target="#fork-modal" data-message="[messages.id]" data-role="[if-any messages.is_user]user[else]assistant[end]" aria-label="Fork from this message" title="Fork from this message"><i class="bi bi-signpost-split"></i></button>
+      </div>
+      <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
     </div>
-    <div class="copy-source bubble d-inline-block text-start message border rounded p-2[if-any messages.is_user] bg-primary-subtle[else] bg-body-secondary[end]">[messages.content]</div>
-[if-any messages.is_user]
-    <form method="post" action="/c/[conv.id]/do-edit" class="edit-form d-none mt-2 text-start">
-      <input type="hidden" name="message_id" value="[messages.id]">
-      <input type="hidden" name="model" value="" class="edit-model">
-      <label class="small text-muted d-block mb-1">System prompt
-        <select class="form-select form-select-sm w-auto" name="prompt_name">
-          <option value="prior" selected>Prior prompt</option>
-[for prompts]
-          <option value="[prompts.id]">[prompts.title]</option>
-[end]
-        </select>
-      </label>
-      <textarea class="form-control mb-2" name="text" rows="3">[messages.content]</textarea>
-      <button class="btn btn-primary btn-sm" type="submit">Send edit</button>
-      <button class="btn btn-link btn-sm edit-cancel" type="button">Cancel</button>
-    </form>
-[end]
-  </div>
-[end]
+  [end]
 </div>
+
+<!-- One form each for Regenerate and Edit, shared by every message. A
+     reply's button names the message itself, through the form attribute.
+     The edit form is moved under the user line that opens it. -->
+<form method="post" action="/c/[conv.id]/do-regenerate" id="regen-form" class="d-none">
+  <input type="hidden" name="model" value="" id="regen-model">
+</form>
+<form method="post" action="/c/[conv.id]/do-edit" id="edit-form" class="d-none mt-2 text-start">
+  <input type="hidden" name="message_id" value="" id="edit-message">
+  <input type="hidden" name="model" value="" id="edit-model">
+  <label class="small text-muted d-block mb-1">System prompt
+    <select class="form-select form-select-sm w-auto" name="prompt_name" id="edit-prompt">
+      <option value="prior" selected>Prior prompt</option>
+      [for prompts]
+        <option value="[prompts.id]">[prompts.title]</option>
+      [end]
+    </select>
+  </label>
+  <textarea class="form-control mb-2" name="text" rows="3" id="edit-text"></textarea>
+  <button class="btn btn-primary btn-sm" type="submit">Send edit</button>
+  <button class="btn btn-link btn-sm" type="button" id="edit-cancel">Cancel</button>
+</form>
 <div id="sending" class="d-none align-items-center gap-2 mb-3 text-muted" role="status">
   <span class="spinner-border spinner-border-sm"></span>
   <span>Waiting for the model</span>
