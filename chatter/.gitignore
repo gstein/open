@@ -4,6 +4,8 @@ config.yaml
 chats.db.*
 __pycache__/
 .venv/
+# Output of bin/trial_l1.py: digest text, private.
+trials/
 
 # Personas and operator prompts. Private and sensitive. Never commit these.
 # prompts/john.md is the only tracked sample.
